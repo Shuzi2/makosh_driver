@@ -3,3 +3,32 @@
 .meeting-extra-visuals{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr);gap:14px;margin-bottom:20px}.meeting-timeline,.meeting-coverage{min-width:0;border-radius:14px}.meeting-months{display:flex;align-items:end;gap:clamp(8px,2vw,24px);min-height:190px;margin-top:20px;padding:0 4px;border-bottom:1px solid #e8edec}.meeting-month{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:7px;color:#64777e;font-size:11px}.meeting-month strong{color:#344a4c;font-size:13px}.meeting-month-track{height:130px;width:100%;display:flex;align-items:end;justify-content:center;background:linear-gradient(to top,#f4f7f3 1px,transparent 1px);background-size:100% 25%}.meeting-month-bar{width:min(100%,42px);border-radius:7px 7px 0 0;background:linear-gradient(180deg,#ef935a,#dc5b27)}.meeting-month span{white-space:nowrap;padding-bottom:8px}.meeting-coverage-row{margin-top:16px}.meeting-coverage-row small{display:block;color:#a06742;font-size:11px;margin-top:4px}.meeting-coverage-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#88b292,#4f8767)}@media(max-width:850px){.meeting-extra-visuals{grid-template-columns:1fr}}@media(max-width:440px){.meeting-months{overflow-x:auto;justify-content:flex-start}.meeting-month{min-width:50px}}@media print{.meeting-month-bar,.meeting-coverage-fill{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 .meeting-extra-visuals{grid-template-columns:minmax(0,1fr)}
 .meeting-driver-charts{grid-template-columns:repeat(2,minmax(0,1fr))}.meeting-driver-fuel-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#93c2a2,#51896d)}@media(max-width:850px){.meeting-driver-charts{grid-template-columns:1fr}}@media print{.meeting-driver-fuel-fill{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+
+.meeting-bars { gap: 16px; }
+.meeting-bar-label { font-size: 13px; }
+.meeting-bar-label strong, .meeting-month strong { font-variant-numeric: tabular-nums; }
+.meeting-meter {
+    display: block;
+    appearance: none;
+    width: 100%;
+    height: 10px;
+    margin-top: 6px;
+    border: 0;
+    border-radius: 4px;
+    background: #edf0f3;
+    color: #d65320;
+    overflow: hidden;
+}
+.meeting-meter::-webkit-progress-bar { background: #edf0f3; }
+.meeting-meter::-webkit-progress-value { background: currentColor; border-radius: 4px; }
+.meeting-meter::-moz-progress-bar { background: currentColor; border-radius: 4px; }
+.meeting-meter-fuel { color: #458063; }
+.meeting-chart-note { color: #596c76; }
+.meeting-month-track {
+    background-image: linear-gradient(to top, #e9edf0 1px, transparent 1px);
+}
+.meeting-month-bar { display: block; height: 100%; background: none; }
+.meeting-month-bar rect { fill: #d65320; }
+@media print {
+    .meeting-meter, .meeting-month-bar { print-color-adjust: exact; }
+}

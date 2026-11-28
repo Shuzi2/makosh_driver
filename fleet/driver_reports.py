@@ -293,14 +293,14 @@ def overview(request):
     max_km=max((row['totals']['kilometers']['value'] for row in comparable),default=Decimal('0'))
     distance_chart=[{'driver':row['driver'],'value':row['totals']['kilometers']['value'],
                      'missing':row['totals']['kilometers']['missing'],
-                     'width':int(row['totals']['kilometers']['value']*100/max_km) if max_km>0 else 0} for row in comparable[:8]]
+                     'width':round(row['totals']['kilometers']['value']*100/max_km, 2) if max_km>0 else 0} for row in comparable[:8]]
     active_drivers=sorted((row for row in rows if row['live']),key=lambda row:row['live'],reverse=True)[:8]
     max_trips=max((row['live'] for row in active_drivers),default=0)
-    trip_chart=[{'driver':row['driver'],'count':row['live'],'width':round(row['live']*100/max_trips)} for row in active_drivers]
+    trip_chart=[{'driver':row['driver'],'count':row['live'],'width':round(row['live']*100/max_trips, 2)} for row in active_drivers]
     fuel_drivers=sorted((row for row in rows if row['metrics']['fuel_rate'] is not None),key=lambda row:row['live'],reverse=True)[:8]
     max_rate=max((row['metrics']['fuel_rate'] for row in fuel_drivers),default=Decimal('0'))
     fuel_chart=[{'driver':row['driver'],'value':row['metrics']['fuel_rate'],'known':row['metrics']['fuel_count'],'total':row['live'],
-                 'width':round(row['metrics']['fuel_rate']*100/max_rate) if max_rate>0 else 0} for row in fuel_drivers]
+                 'width':round(row['metrics']['fuel_rate']*100/max_rate, 2) if max_rate>0 else 0} for row in fuel_drivers]
     totals=period_totals([],completed)['live']
     monthly={}
     missing_date=0
@@ -311,8 +311,16 @@ def overview(request):
         monthly[month]=monthly.get(month,0)+1
     months=sorted(monthly.items())[-8:]
     max_month=max((count for _,count in months),default=0)
-    timeline=[{'label':f'{key[5:]}.{key[:4]}','count':count,'height':max(6,round(count*100/max_month))} for key,count in months]
-    return render(request,'fleet/driver_reports.html',{'drivers':rows,'live_total':len(completed),'totals':totals,'insight':report_insights([],completed)['live'],'distance_chart':distance_chart,'trip_chart':trip_chart,'fuel_chart':fuel_chart,'timeline':timeline,'missing_date':missing_date,'period':period})
+    timeline = []
+    for key, count in months:
+        height = round(count * 100 / max_month, 3)
+        timeline.append({
+            'label': f'{key[5:]}.{key[:4]}',
+            'count': count,
+            'height': height,
+            'top': round(100 - height, 3),
+        })
+    return render(request,'fleet/driver_reports.html',{'drivers':rows,'live_total':len(completed),'totals':totals,'insight':report_insights([],completed)['live'],'distance_chart':distance_chart,'trip_chart':trip_chart,'fuel_chart':fuel_chart,'max_rate':max_rate,'timeline':timeline,'max_month':max_month,'missing_date':missing_date,'period':period})
 
 class PeriodForm(forms.Form):
     start=forms.DateField(label='З',required=False,widget=forms.DateInput(format='%Y-%m-%d',attrs={'type':'date'}))
