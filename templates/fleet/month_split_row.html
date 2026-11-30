@@ -1,0 +1,22 @@
+<tr data-sheet-row id="trip-{{ trip.pk }}-{{ trip.part_number }}">
+  <td><a href="{% url 'trip_detail' trip.pk %}">№{{ trip.part_label }}</a><small>Частина {{ trip.part_number }} із 2</small></td>
+  <td>{{ trip.part_date|date:'d.m.Y' }}</td>
+  <td>{{ trip.distance_km|default_if_none:'Потрібен одометр' }}</td>
+  <td colspan="9"></td>
+  <td>{{ trip.part_amounts.price|floatformat:2|default:'—' }}</td>
+  <td></td>
+  <td></td>
+  <td>{{ trip.origin }}</td>
+  <td>{{ trip.destination }}</td>
+  <td>{{ trip.report_fields.route }}</td>
+  <td colspan="3"></td>
+  <td>{{ trip.part_amounts.wage|floatformat:2|default:'—' }}</td>
+  <td>{{ trip.part_amounts.expenses|floatformat:2|default:'—' }}</td>
+  <td>{{ trip.part_profit|floatformat:2|default:'—' }}</td>
+  <td colspan="4"></td>
+  <td>
+    <a href="{% url 'month_amounts' trip.pk trip.part_number %}">Внести суми</a><br>
+    <a href="{% url 'month_boundary' trip.pk %}">Одометр</a><br>
+    <a href="{% url 'waybill_detail' trip.pk %}?part={{ trip.part_number }}">Шляховий №{{ trip.part_label }}</a>
+  </td>
+</tr>

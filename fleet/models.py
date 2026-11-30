@@ -333,6 +333,7 @@ class Trip(models.Model):
     acceptance_location = models.CharField('Місце водія під час прийняття рейсу', max_length=250, blank=True)
     acceptance_odometer_km = models.PositiveIntegerField('Показник спідометра при прийнятті, км',null=True,blank=True,validators=[MaxValueValidator(9999999)])
     waybill_overrides = models.JSONField(default=dict,blank=True,editable=False)
+    month_split = models.JSONField(default=dict, blank=True, editable=False)
     completed_at = models.DateTimeField(null=True, blank=True)
     cancelled_at = models.DateTimeField(null=True,blank=True)
     cancelled_by = models.ForeignKey(settings.AUTH_USER_MODEL,null=True,blank=True,on_delete=models.PROTECT,related_name='cancelled_trips')

@@ -4,6 +4,7 @@
 {% include 'fleet/driver_cancellations.html' %}
 <div class="driver-page-heading"><h1 class="driver-page-title">Мій рейс</h1><p class="driver-connection" data-driver-connection role="status">Перевіряємо зв’язок…</p><p class="driver-live-note" data-driver-live-note role="status" hidden></p></div>
 <a class="driver-back" href="{% url 'driver_trips' %}">← До всіх рейсів</a>
+{% if month_boundary and operation_permissions.change_stages %}<section class="driver-route-notice"><a href="{% url 'month_boundary' trip.pk %}">Одометр на {{ month_boundary|date:'d.m.Y' }} →</a></section>{% endif %}
 {% if history_selected %}
 <section class="driver-history-selected"><b>Рейс №{{ trip.pk }} · {{ trip.get_status_display }}</b><p>{{ trip.origin }} → {{ trip.destination }}</p><a href="{% url 'driver_documents' %}?trip={{ trip.pk }}">Документи рейсу →</a> {% if trip.status == 'completed' and operation_permissions.manage_expenses %}<a class="driver-back" href="{% url 'driver_expense' trip.pk %}">＋ Додати витрату</a>{% endif %}</section>
 {% elif trip %}

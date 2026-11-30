@@ -38,10 +38,13 @@ MODERATOR_ROUTES = {
     'driver_report_documents': ('view_reports','view_reports'),
     'driver_archive_prices': ('view_reports','edit_trips'),
     'waybill_list': ('view_reports', 'view_reports'), 'waybill_detail': ('view_reports', 'view_reports'), 'waybill_edit': ('view_reports', 'edit_trips'),
+    'month_boundary': ('view_trips', 'edit_trips'),
+    'month_amounts': ('view_reports', 'edit_trips'),
     'report_edit': ('view_reports', 'edit_trips'),
 }
 
 DRIVER_ROUTE_PERMISSIONS = {
+    'month_boundary': 'change_stages',
     'dashboard': 'view_trips', 'trip_list': 'view_trips', 'trip_detail': 'view_trips',
     'driver_updates': 'view_trips', 'driver_trips': 'view_trips', 'driver_queue_check': 'change_stages', 'driver_finish': 'view_trips', 'driver_settlement_search': 'change_stages',
     'trip_instruction': 'view_trips',

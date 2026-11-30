@@ -8,10 +8,11 @@ from django.db import transaction
 from django.db.models import Q, Exists, OuterRef
 from django.db.models.functions import Coalesce
 from django.utils.dateparse import parse_date
-from django.http import QueryDict
+from django.http import Http404, QueryDict
 from django.urls import reverse
 from urllib.parse import urlencode
 from .models import Trip, TripStop
+from .month_split import MonthPart, accounting_rows
 
 class WaybillFilterForm(forms.Form):
     q=forms.CharField(label='Пошук',required=False,max_length=150,widget=forms.TextInput(attrs={'placeholder':'№ рейсу або причіп'}))
@@ -50,19 +51,28 @@ def waybill_list(request):
         for field in ('driver','vehicle'):
             if data[field]: trips=trips.filter(**{f'filter_{field}':data[field]})
         if data['start']: trips=trips.filter(completed_at__date__gte=data['start'])
-        if data['end']: trips=trips.filter(completed_at__date__lte=data['end'])
         for field,kind,legacy in [('loading','load','origin'),('unloading','unload','destination')]:
             if data[field]:
                 matching=TripStop.objects.filter(trip_id=OuterRef('pk'),kind=kind,address__icontains=data[field]).exclude(state='cancelled')
                 trips=trips.filter(Q(**{f'{legacy}__icontains':data[field]})|Exists(matching))
-    trips=trips.order_by('-completed_at','-pk')
+    from django.utils import timezone
+    period = form.cleaned_data if form.is_bound and form.is_valid() else {}
+    rows = []
+    for trip in trips.order_by('-completed_at','-pk').prefetch_related('stops'):
+        for row in reversed(accounting_rows(trip)):
+            day = row.part_date if isinstance(row, MonthPart) else (
+                timezone.localtime(row.completed_at).date() if row.completed_at else None)
+            start, end = period.get('start'), period.get('end')
+            if (start and (day is None or day < start)) or (end and (day is None or day > end)):
+                continue
+            rows.append(row)
     if request.GET.get('export')=='xlsx':
         if request.GET and not form.is_valid():
             from django.http import HttpResponse
             return HttpResponse('Перевірте фільтри та період.',status=400)
         from .waybill_export import export_waybills
-        return export_waybills(trips)
-    page=Paginator(trips,50).get_page(request.GET.get('page'))
+        return export_waybills(rows)
+    page=Paginator(rows,50).get_page(request.GET.get('page'))
     params=request.GET.copy();params.pop('page',None)
     return_query=clean_return_query(request.GET.urlencode())
     return render(request,'fleet/waybill_list.html',{'trips':page.object_list,'page':page,'form':form,'filter_query':params.urlencode(),'filtered':bool(params),'return_query':return_query})
@@ -76,10 +86,35 @@ def clean_return_query(raw):
         if value and len(value)<=150: result[key]=value
     return result.urlencode()
 
-def detail_url(pk,query):
-    return reverse('waybill_detail',args=[pk])+('?' + urlencode({'return_query':query}) if query else '')
+def detail_url(pk, query, part=None):
+    params = {'return_query': query} if query else {}
+    if part:
+        params['part'] = part
+    return reverse('waybill_detail', args=[pk]) + ('?' + urlencode(params) if params else '')
 
 def waybill_data(trip, use_overrides=True):
+    if isinstance(trip, MonthPart):
+        original = trip.trip
+        base = waybill_data(original, use_overrides=False)
+        saved = original.month_split.get('waybills', {}).get(str(trip.part_number), {}) if use_overrides else {}
+        location = original.month_split.get('location') or 'Межа місяців (місце не вказано)'
+        first = trip.part_number == 1
+        start = (original.acceptance_location or original.origin) if first else location
+        destination = location if first else original.destination
+        legs = [{'origin': start, 'destination': destination, 'label': 'Пробіг за місяць',
+                 'distance': trip.distance_km}]
+        if 'legs' in saved:
+            legs = saved['legs']
+        elif not first and base['legs']:
+            legs[0]['unloaded_tons'] = base['legs'][-1]['unloaded_tons']
+        data = {**base['data'], **saved.get('fields', {}),
+                'number': trip.part_label, 'date': trip.part_date, 'distance_total': trip.distance_km,
+                'odometer_start': trip.odometer_start, 'odometer_end': trip.odometer_end}
+        if 'fuel_actual' not in saved.get('fields', {}):
+            data['fuel_actual'] = None
+        return {'trip': trip, 'data': data, 'legs': legs,
+                'empty_rows': range(max(0, 16 - len(legs))), 'month_part': trip.part_number,
+                'missing_boundary': trip.distance_km is None}
     stops=list(trip.stops.exclude(state='cancelled').order_by('position','pk')) if trip.route_enabled else []
     points=[{'address':s.address,'kind':s.kind,'actual_tons':s.actual_tons} for s in stops] or [{'address':trip.origin,'kind':'load','actual_tons':None},{'address':trip.destination,'kind':'unload','actual_tons':trip.actual_tons}]
     legs=[{'origin':trip.acceptance_location or 'Не вказано','destination':points[0]['address'],'label':'Без вантажу','distance':trip.empty_distance_km}]
@@ -107,7 +142,16 @@ def waybill_detail(request,pk):
     if not request.user.manages_fleet: raise PermissionDenied
     trip=get_object_or_404(Trip.objects.select_related('vehicle','driver'),pk=pk,status='completed')
     query=clean_return_query(request.GET.get('return_query',''))
-    return render(request,'fleet/waybill_detail.html',{**waybill_data(trip),'return_query':query})
+    return render(request,'fleet/waybill_detail.html',{**waybill_data(select_waybill(trip, request.GET.get('part'))),'return_query':query})
+
+
+def select_waybill(trip, part):
+    rows = accounting_rows(trip)
+    if part is None:
+        return rows[0]
+    if len(rows) != 2 or part not in ('1', '2'):
+        raise Http404
+    return rows[int(part) - 1]
 
 class WaybillForm(forms.Form):
     revision=forms.DateTimeField(widget=forms.HiddenInput)
@@ -153,9 +197,16 @@ def waybill_edit(request,pk):
     query=clean_return_query(request.POST.get('return_query',request.GET.get('return_query','')))
     with transaction.atomic():
         trip=get_object_or_404(Trip.objects.select_for_update(),pk=pk,status='completed')
-        current=waybill_data(trip)
+        selected = select_waybill(trip, request.GET.get('part'))
+        part = selected.part_number if isinstance(selected, MonthPart) else None
+        part_key = str(part)
+        current=waybill_data(selected)
+        part_fields = ('number', 'date', 'odometer_start', 'odometer_end', 'distance_total')
         if request.method=='POST':
-            form=WaybillForm(request.POST)
+            form=WaybillForm(request.POST, initial=current['data'])
+            if part:
+                for field in part_fields:
+                    form.fields[field].disabled = True
             legs=LegFormSet(request.POST,prefix='legs')
             if form.is_valid() and legs.is_valid():
                 if form.cleaned_data['revision']!=trip.updated_at:
@@ -165,24 +216,32 @@ def waybill_edit(request,pk):
                     import json
                     fields={k:v for k,v in form.cleaned_data.items() if k!='revision'}
                     rows=[{k:v for k,v in item.items() if k not in ('DELETE',)} for item in legs.cleaned_data if not item.get('DELETE') and any(item.get(k) not in (None,'') for k in ('origin','destination','distance','label'))]
-                    previous=trip.waybill_overrides
-                    base=waybill_data(trip,use_overrides=False)
+                    previous=(trip.month_split.get('waybills', {}).get(part_key, {}) if part else trip.waybill_overrides)
+                    base=waybill_data(selected,use_overrides=False)
                     def normalized(value): return json.loads(json.dumps(value,cls=DjangoJSONEncoder,ensure_ascii=False))
                     base_values=normalized(base['data']); submitted=normalized(fields)
                     changed_fields={key:value for key,value in submitted.items() if value!=base_values.get(key) and not (value is None and base_values.get(key)=='')}
                     result={'fields':changed_fields}
                     def editable_legs(items): return [{k:v for k,v in item.items() if k!='unloaded_tons'} for item in items]
                     if normalized(rows)!=normalized(editable_legs(base['legs'])): result['legs']=rows
-                    trip.waybill_overrides=result
-                    if previous!=trip.waybill_overrides:
-                        trip.save(update_fields=['waybill_overrides','updated_at'])
+                    if previous!=result:
+                        if part:
+                            trip.month_split = {**trip.month_split, 'waybills': {
+                                **trip.month_split.get('waybills', {}), part_key: result}}
+                            trip.save(update_fields=['month_split','updated_at'])
+                        else:
+                            trip.waybill_overrides=result
+                            trip.save(update_fields=['waybill_overrides','updated_at'])
                         from .views import event
                         prior=normalized(current['data'])
                         changes=[f'{form.fields[key].label}: {prior.get(key) if prior.get(key) not in (None, "") else "—"} → {value if value not in (None, "") else "—"}' for key,value in submitted.items() if value!=prior.get(key)]
                         if normalized(rows)!=normalized(editable_legs(current['legs'])): changes.append('Змінено ділянки маршруту')
                         event(request.user,'Змінено шляховий лист',trip,('; '.join(changes) or 'Оновлено виправлення бланка')[:1500])
-                    return redirect(detail_url(pk,query))
+                    return redirect(detail_url(pk,query,part))
         else:
             form=WaybillForm(initial={**current['data'],'revision':trip.updated_at.isoformat()})
+            if part:
+                for field in part_fields:
+                    form.fields[field].disabled = True
             legs=LegFormSet(prefix='legs',initial=current['legs'])
-        return render(request,'fleet/waybill_edit.html',{'trip':trip,'form':form,'legs':legs,'return_query':query,'detail_url':detail_url(pk,query)})
+        return render(request,'fleet/waybill_edit.html',{'trip':trip,'form':form,'legs':legs,'return_query':query,'detail_url':detail_url(pk,query,part),'waybill_number': current['data']['number']})

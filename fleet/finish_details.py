@@ -5,6 +5,7 @@ from django.db.models import F
 from django.shortcuts import render
 from django.utils import timezone
 from .models import Vehicle
+from .month_split import boundary_date, valid_odometer
 from .routes import route_context, audit
 
 
@@ -27,6 +28,13 @@ class DriverFinishForm(forms.Form):
         self.legacy_fuel=data.get('fuel_used_l') if data is not None and 'fuel_rate' not in data else None
         if self.legacy_fuel is not None: self.fields['fuel_rate'].required=False
         self.saved_empty_distance=trip.empty_distance_km if trip else None
+        self.trip = trip
+        boundary = boundary_date(trip) if trip else None
+        if boundary:
+            self.fields['month_odometer'] = forms.IntegerField(
+                label=f'Одометр на початок {boundary:%d.%m.%Y}, км', min_value=0,
+                max_value=9999999, required=False, initial=trip.month_split.get('odometer'),
+                help_text='Якщо показника немає, логіст зможе додати його після завершення рейсу.')
         if self.saved_empty_distance is not None:
             self.fields.pop('empty_distance_km')
         self.weight_points=[]
@@ -47,6 +55,9 @@ class DriverFinishForm(forms.Form):
             total=empty+loaded
             if not 1<=total<=20000: raise forms.ValidationError('Загальний пробіг має бути від 1 до 20 000 км.')
             data['distance_km']=total
+            reading = data.get('month_odometer')
+            if reading is not None and not valid_odometer(self.trip, reading, total):
+                self.add_error('month_odometer', 'Вкажіть показник між початковим і кінцевим одометром рейсу.')
             if data.get('fuel_rate') is not None:
                 litres=(Decimal(total)*data['fuel_rate']/100).quantize(Decimal('0.01'),rounding=ROUND_HALF_UP)
                 if litres>20000: self.add_error('fuel_rate','За цим пробігом витрата перевищує 20 000 л. Перевірте дані.')
@@ -67,6 +78,11 @@ def render_finish(request,trip,data=None,form=None):
 
 
 def save_finish_details(trip,form,actor):
+    reading = form.cleaned_data.get('month_odometer')
+    if reading is not None and reading != trip.month_split.get('odometer'):
+        trip.month_split = {**trip.month_split, 'odometer': reading}
+        trip.save(update_fields=['month_split'])
+        audit(actor, trip, 'Внесено одометр на межі місяців', f'{reading} км')
     changes=[]
     for name in ['empty_distance_km','loaded_distance_km','distance_km','fuel_used_l']:
         old=getattr(trip,name);value=form.cleaned_data[name]

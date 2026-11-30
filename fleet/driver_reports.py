@@ -12,8 +12,11 @@ from django.shortcuts import get_object_or_404,render,redirect
 from django.contrib import messages
 from django.utils import timezone
 from .models import DriverReportHistory,Trip,TripEconomics,DriverEconomicsDefaults,User
+from .month_split import MonthPart, accounting_rows
 
 def report_kilometers(trip,inputs):
+    if isinstance(trip, MonthPart):
+        return trip.distance_km
     manual=((inputs.report_overrides or {}).get('manual_v2',{}) if inputs else {})
     return Decimal(str(manual['kilometers'])) if 'kilometers' in manual else (Decimal(trip.distance_km) if trip.distance_km is not None else None)
 
@@ -24,6 +27,8 @@ def loading_arrival_date(trip):
     return timezone.localtime(first.arrived_at).date() if first and first.arrived_at else None
 
 def report_date(row,kind):
+    if isinstance(row, MonthPart):
+        return row.part_date
     from datetime import date
     from django.utils import timezone
     if kind=='archive':
@@ -46,6 +51,11 @@ def in_report_period(row,kind,period):
     return (not start and not end) or (value is not None and (not start or value>=start) and (not end or value<=end))
 
 def finances(trip,inputs):
+    if isinstance(trip, MonthPart):
+        values = trip.part_amounts
+        return {'price': values.get('price'), 'wage': values.get('wage'),
+                'total': values.get('expenses'), 'profit': trip.part_profit,
+                'report_fuel_litres': None, 'other_uah': None, 'foreign': 0}
     from .expense_totals import summarize
     expenses=summarize(trip.expenses.all())
     other_uah=expenses['nonfuel_uah']
@@ -190,10 +200,15 @@ def history_totals(rows):
 def live_financial_totals(trips):
     totals={'revenue':None,'expenses':None,'profit':None,'complete':0,'count':len(trips)}
     for trip in trips:
-        try: economics=trip.economics
-        except TripEconomics.DoesNotExist: continue
+        if isinstance(trip, MonthPart):
+            economics = None
+            price = trip.part_amounts.get('price')
+        else:
+            try: economics=trip.economics
+            except TripEconomics.DoesNotExist: continue
+            price = economics.price
         result=finances(trip,economics)
-        for key,value in [('revenue',economics.price),('expenses',result.get('total')),('profit',result.get('profit'))]:
+        for key,value in [('revenue',price),('expenses',result.get('total')),('profit',result.get('profit'))]:
             if value is not None: totals[key]=(totals[key] or Decimal('0'))+value
         if result.get('profit') is not None: totals['complete']+=1
     return totals
@@ -231,6 +246,11 @@ def period_totals(history, trips):
         })
     live = []
     for trip in trips:
+        if isinstance(trip, MonthPart):
+            results = finances(trip, None)
+            live.append({'kilometers': trip.distance_km, 'revenue': results['price'],
+                         'wage': results['wage'], 'expenses': results['total'], 'profit': results['profit']})
+            continue
         try: economics = trip.economics
         except TripEconomics.DoesNotExist: economics = None
         result = finances(trip, economics)
@@ -272,6 +292,13 @@ def report_insights(history, trips):
         historic.append({'km':number(values.get('kilometers')),'revenue':number(values.get('revenue')),'profit':number(values.get('profit')),'margin':number(values.get('margin')),'litres':number(values.get('fuel_litres'))})
     live=[]
     for trip in trips:
+        if isinstance(trip, MonthPart):
+            results = finances(trip, None)
+            price, profit = results['price'], results['profit']
+            live.append({'km': trip.distance_km, 'revenue': price, 'profit': profit,
+                         'margin': profit / price * 100 if price and profit is not None else None,
+                         'litres': None})
+            continue
         try: economics=trip.economics
         except TripEconomics.DoesNotExist: economics=None
         result=finances(trip,economics)
@@ -284,10 +311,10 @@ def overview(request):
     users=User.objects.filter(role='driver').order_by('full_name')
     period=PeriodForm(request.GET or None)
     trip_query=Trip.objects.filter(status='completed').select_related('economics').prefetch_related('expenses','stops')
-    completed=[trip for trip in trip_query if in_report_period(trip,'live',period)]
+    completed=[row for trip in trip_query for row in accounting_rows(trip) if in_report_period(row,'live',period)]
     live_driver={}
     for item in completed: live_driver.setdefault(item.driver_id,[]).append(item)
-    rows=[{'driver':user,'live':len(live_driver.get(user.pk,[])), 'totals':period_totals([],live_driver.get(user.pk,[]))['live'], 'metrics':report_insights([],live_driver.get(user.pk,[]))['live']} for user in users]
+    rows=[{'driver':user,'live':len({row.pk for row in live_driver.get(user.pk,[])}), 'totals':period_totals([],live_driver.get(user.pk,[]))['live'], 'metrics':report_insights([],live_driver.get(user.pk,[]))['live']} for user in users]
     comparable=[row for row in rows if row['totals']['kilometers']['value'] is not None]
     comparable.sort(key=lambda row:row['totals']['kilometers']['value'],reverse=True)
     max_km=max((row['totals']['kilometers']['value'] for row in comparable),default=Decimal('0'))
@@ -320,7 +347,7 @@ def overview(request):
             'height': height,
             'top': round(100 - height, 3),
         })
-    return render(request,'fleet/driver_reports.html',{'drivers':rows,'live_total':len(completed),'totals':totals,'insight':report_insights([],completed)['live'],'distance_chart':distance_chart,'trip_chart':trip_chart,'fuel_chart':fuel_chart,'max_rate':max_rate,'timeline':timeline,'max_month':max_month,'missing_date':missing_date,'period':period})
+    return render(request,'fleet/driver_reports.html',{'drivers':rows,'live_total':len(completed),'unique_trip_count':len({row.pk for row in completed}),'totals':totals,'insight':report_insights([],completed)['live'],'distance_chart':distance_chart,'trip_chart':trip_chart,'fuel_chart':fuel_chart,'max_rate':max_rate,'timeline':timeline,'max_month':max_month,'missing_date':missing_date,'period':period})
 
 class PeriodForm(forms.Form):
     start=forms.DateField(label='З',required=False,widget=forms.DateInput(format='%Y-%m-%d',attrs={'type':'date'}))
@@ -335,7 +362,7 @@ def report_context(driver=None,label=None,period=None,query=''):
     historical=DriverReportHistory.objects.filter(driver=driver) if driver else DriverReportHistory.objects.filter(driver__isnull=True,driver_label=label)
     trips=Trip.objects.filter(status='completed',driver=driver).select_related('vehicle','driver','economics').prefetch_related('expenses','stops').order_by('-completed_at','-pk') if driver else Trip.objects.none()
     historical=[row for row in historical if in_report_period(row,'archive',period)]
-    trips=[trip for trip in trips if in_report_period(trip,'live',period)]
+    trips=[row for trip in trips for row in accounting_rows(trip) if in_report_period(row,'live',period)]
     defaults=DriverEconomicsDefaults.objects.filter(pk=1).first() or DriverEconomicsDefaults()
     for row in historical:
         row.display=(row.display_values or row.source_values) | row.report_corrections
@@ -368,6 +395,11 @@ def report_context(driver=None,label=None,period=None,query=''):
                               'original':(next((item.get('value') for item in (row.display_values or {}).get('extra_columns',[]) if item.get('column')=='AB'),None) if key=='fuel_litres' else row.source_raw[0] if key=='source_number' and row.source_raw else row.source_values.get(key)),
                               'current':value} for key,value in row.report_corrections.items()]
     for trip in trips:
+        if isinstance(trip, MonthPart):
+            trip.report_fields = {'report_number': f'№{trip.part_label}', 'date': trip.part_date.strftime('%d.%m.%Y'),
+                                  'empty_route': '', 'loading': trip.origin, 'unloading': trip.destination,
+                                  'route': f'{trip.origin} → {trip.destination}'}
+            continue
         try: trip.report_economics=trip.economics;trip.report_finances=finances(trip,trip.economics)
         except TripEconomics.DoesNotExist:
             trip.report_economics=None

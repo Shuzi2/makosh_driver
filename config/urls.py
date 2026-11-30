@@ -11,6 +11,7 @@ from fleet import trip_operations
 from fleet import document_removal
 from fleet import driver_notifications
 from fleet import waybills
+from fleet import month_split_views
 from fleet import driver_service
 from fleet import driver_maintenance
 from fleet import driver_reports, driver_report_export
@@ -38,6 +39,8 @@ path('report/economics/<int:pk>/fuel-rate/',driver_reports.edit_fuel_rate,name='
 path('report/economics/<int:pk>/preview/',driver_reports.preview_economics,name='driver_economics_preview'),
 path('report/economics/<int:pk>/',driver_reports.edit_economics,name='driver_economics_edit'),
 path('waybills/',waybills.waybill_list,name='waybill_list'),
+path('trips/<int:pk>/month-boundary/', month_split_views.edit_split, name='month_boundary'),
+path('report/trips/<int:pk>/month/<int:part>/', month_split_views.edit_split, name='month_amounts'),
 path('waybills/<int:pk>/',waybills.waybill_detail,name='waybill_detail'),
 path('waybills/<int:pk>/edit/',waybills.waybill_edit,name='waybill_edit'),
 path('trailers/new/',views.trailer_create,name='trailer_create'),

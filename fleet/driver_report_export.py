@@ -12,6 +12,7 @@ from django.utils import timezone
 from .models import User, DriverReportHistory
 from .driver_reports import guard, report_context, PeriodForm, RESULT_FIELDS, archive_effective
 from .management.commands.import_driver_reports import KEYS, number
+from .month_split import MonthPart
 
 HEADERS=['№ / рейс','Дата','Кілометраж, км','Ставка водія, грн/день','Кількість днів','Бонус водія, грн/км','Ціна AdBlue, грн/л','Ціна пального, грн/л','Витрата пального, л/100 км','Витрата AdBlue, л/100 км','Амортизація, грн/км','Кредит, грн/км','Ціна рейсу, грн','Додаткові витрати, грн','Переїзд','Точка завантаження','Точка розвантаження','Маршрут','Витрати на пальне, грн','Витрати на AdBlue, грн','Амортизація і кредит, грн','Оплата водія, грн','Загальні витрати, грн','Прибуток, грн','Собівартість, грн/км','Прибуток, грн/км','Маржа, %','Пальне, л · AB','Примітки']
 TEXT_KEYS={'date','empty_route','loading','unloading','route'}
@@ -34,6 +35,16 @@ def archive_row(row):
     return [row.source_number,*values,numeric(row.extra_ab) if row.extra_ab not in (None,'') else None,'; '.join(notes)]
 
 def live_row(trip):
+    if isinstance(trip, MonthPart):
+        row = [None] * len(HEADERS)
+        values = trip.part_amounts
+        for index, value in {0: trip.report_fields['report_number'], 1: trip.report_fields['date'],
+                             2: trip.distance_km, 12: values.get('price'),
+                             15: trip.origin, 16: trip.destination, 17: trip.report_fields['route'],
+                             21: values.get('wage'), 22: values.get('expenses'), 23: trip.part_profit,
+                             28: f'Частина {trip.part_number} із 2' + (' · Потрібен одометр' if trip.distance_km is None else '')}.items():
+            row[index] = value
+        return row
     fields=trip.economics_form
     def field(key):
         value=fields[key].value()

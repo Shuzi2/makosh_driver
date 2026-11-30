@@ -14,6 +14,61 @@ class WaybillTests(TestCase):
         self.vehicle=Vehicle.objects.create(plate='WAY1234',trailer_plate='WAY5678',kind='tent',default_driver=self.driver)
         self.trip=Trip.objects.create(vehicle=self.vehicle,driver=self.driver,created_by=self.admin,origin='Київ',destination='Вінниця',cargo='Добрива',planned_tons=Decimal('20'),status='completed',completed_at=timezone.now(),planned_date=timezone.localdate(),acceptance_location='м. Житомир',distance_km=300,fuel_used_l=Decimal('100'))
 
+    def test_month_boundary_creates_two_accounting_rows_without_duplicating_trip(self):
+        from datetime import datetime
+        from io import BytesIO
+        from zipfile import ZipFile
+        from fleet.models import TripStop
+
+        loaded = timezone.make_aware(datetime(2026, 11, 29, 12))
+        unloaded = timezone.make_aware(datetime(2026, 12, 1, 12))
+        self.trip.route_enabled = True
+        self.trip.completed_at = unloaded
+        self.trip.acceptance_odometer_km = 150000
+        self.trip.save()
+        TripStop.objects.create(trip=self.trip, position=1, kind='load', address='Київ',
+                                planned_tons=20, state='completed', completed_at=loaded)
+        last = TripStop.objects.create(trip=self.trip, position=2, kind='unload', address='Вінниця',
+                                       planned_tons=20, state='completed', completed_at=unloaded)
+        pk = self.trip.pk
+        boundary = reverse('month_boundary', args=[pk])
+        amounts = reverse('month_amounts', args=[pk, 1])
+        detail = reverse('driver_report_detail', args=[self.driver.pk])
+        self.client.force_login(self.driver)
+        self.assertContains(self.client.get(reverse('trip_detail', args=[pk])), boundary)
+        self.assertEqual(self.client.post(amounts, {'price': 4000}).status_code, 403)
+        self.assertContains(self.client.post(boundary, {'odometer': 150301}), 'кінцевим одометром')
+        self.assertEqual(self.client.post(boundary, {'odometer': 150120, 'location': 'Стоянка'}).status_code, 302)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.post(amounts, {'price': 4000, 'wage': 500, 'expenses': 2200}).status_code, 302)
+        self.assertEqual(self.client.post(reverse('month_amounts', args=[pk, 2]),
+                                          {'price': 6000, 'wage': 700, 'expenses': 3200}).status_code, 302)
+        report = self.client.get(detail)
+        self.assertContains(report, f'№{pk}/1')
+        self.assertContains(report, f'№{pk}/2')
+        self.assertEqual(report.context['period_totals']['live']['kilometers']['value'], 300)
+        self.assertEqual(report.context['period_totals']['live']['revenue']['value'], 10000)
+        self.assertEqual(self.client.get(reverse('driver_reports')).context['unique_trip_count'], 1)
+        for part, day, distance, price in [(1, '2026-11-30', 120, 4000), (2, '2026-12-01', 180, 6000)]:
+            period = {'start': day, 'end': day}
+            report = self.client.get(detail, period)
+            self.assertEqual(len(report.context['trips']), 1)
+            self.assertEqual(report.context['period_totals']['live']['revenue']['value'], price)
+            self.assertEqual(report.context['period_totals']['live']['kilometers']['value'], distance)
+            export = self.client.get(reverse('driver_report_export', args=[self.driver.pk]), period)
+            with ZipFile(BytesIO(export.content)) as workbook:
+                self.assertIn(f'№{pk}/{part}'.encode(), workbook.read('xl/worksheets/sheet1.xml'))
+            waybills = self.client.get(reverse('waybill_list'), period)
+            self.assertEqual(waybills.context['page'].paginator.count, 1)
+            waybill = self.client.get(reverse('waybill_detail', args=[pk]), {'part': part})
+            self.assertEqual(waybill.context['data']['distance_total'], distance)
+            self.assertEqual(waybill.context['data']['number'], f'{pk}/{part}')
+        self.assertEqual(Trip.objects.count(), 1)
+        last.completed_at = loaded
+        last.save(update_fields=['completed_at'])
+        self.assertEqual(self.client.get(boundary).status_code, 404)
+        self.assertNotContains(self.client.get(detail), f'№{pk}/1')
+
     def test_dispatcher_and_moderator_correct_acceptance_location(self):
         from fleet.models import AuditEvent
         moderator=User.objects.create_user('+380501111104',role='moderator',full_name='Модератор',must_change_password=False)

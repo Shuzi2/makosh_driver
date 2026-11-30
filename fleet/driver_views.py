@@ -84,6 +84,7 @@ def driver_trips(request):
 
 
 def driver_home(request, selected_trip=None):
+    from .month_split import boundary_date
     from .views import trips_for, queue_block_reason
     from .permissions_models import DriverPermissionSettings
     operation_permissions,_=DriverPermissionSettings.objects.get_or_create(pk=1)
@@ -128,6 +129,7 @@ def driver_home(request, selected_trip=None):
         'vehicle_current_trip':trip.vehicle.trips.filter(status__in=Trip.ACTIVE).exclude(pk=trip.pk).exists() if trip and trip.status=='queued' else False, 'status_label':label,
         'needs_acceptance':needs_acceptance, 'history_trips':history_trips, 'history_count':history.count(),
         'history_selected':bool(trip and trip.status in ['completed','cancelled']),
+        'month_boundary': boundary_date(trip) if trip else None,
         'action_label':action, 'next_status':next_status, 'next_label':next_label, 'steps':steps, 'driver_steps':driver_steps, 'journey_steps':journey_steps, 'journey_simple':journey_simple, 'action_hint':action_hint,
         'queue_block_reason':queue_block_reason(trip) if trip and trip.status=='queued' else '',
         'viewing_other':bool(selected_trip and active and selected_trip.pk!=active.pk),

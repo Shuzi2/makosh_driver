@@ -24,7 +24,7 @@ def sheet(headers,rows):
 
 def export_waybills(trips):
     main=[];legs=[]
-    for trip in trips.select_related('vehicle','driver').prefetch_related('stops'):
+    for trip in trips:
         info=waybill_data(trip);data=info['data']
         values=[]
         for key,_ in FIELDS:
@@ -34,7 +34,8 @@ def export_waybills(trips):
                 except InvalidOperation: value=None
             if isinstance(value,date): value=value.isoformat()
             values.append(value)
-        main.append([trip.pk,timezone.localtime(trip.completed_at).strftime('%d.%m.%Y %H:%M') if trip.completed_at else '',*values])
+        day = info.get('month_part') and trip.part_date
+        main.append([trip.pk,day.strftime('%d.%m.%Y') if day else timezone.localtime(trip.completed_at).strftime('%d.%m.%Y %H:%M') if trip.completed_at else '',*values])
         for index,leg in enumerate(info['legs'],1):
             legs.append([trip.pk,data['number'],index,leg.get('origin'),leg.get('destination'),leg.get('distance'),leg.get('label'),leg.get('unloaded_tons')])
     output=BytesIO()
