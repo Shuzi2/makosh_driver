@@ -31,6 +31,7 @@
       }
       status.textContent = 'Наживо · оновлено о ' + new Intl.DateTimeFormat('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Europe/Kyiv' }).format(new Date(data.sampled_at));
       status.classList.remove('is-offline');
+      panel.dispatchEvent(new CustomEvent('resource:sample', { detail: data }));
     } catch (_) {
       status.textContent = 'Немає зв’язку · повторюємо';
       status.classList.add('is-offline');

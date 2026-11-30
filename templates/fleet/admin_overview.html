@@ -1,20 +1,87 @@
-{% extends 'fleet/admin_base.html' %}{% load static l10n %}{% block admin_content %}
-<div class="admin-grid">
-<section class="panel"><div class="eyebrow">ФОНОВЕ ОБСЛУГОВУВАННЯ</div><h2>{{ worker_label }}</h2><p>{% if worker_healthy %}Виконавець надсилає сигнал і обробляє чергу.{% else %}Автоматичні завдання можуть не виконуватися. Перевірте, чи запущено фонове обслуговування Docker.{% endif %}</p><p class="muted">Останній сигнал: {{ settings.worker_seen_at|date:'d.m.Y H:i'|default:'ще не надходив' }}</p></section>
-<section class="panel"><div class="eyebrow">ОСТАННЯ УСПІШНА КОПІЯ</div><h2>{% if last_backup %}{{ last_backup.finished_at|date:'d.m.Y H:i' }}{% else %}Ще немає{% endif %}</h2><p>База даних, завантажені файли та контрольні суми в одному архіві.</p><a href="{% url 'admin_maintenance' %}">Налаштувати та створити копію →</a></section>
-</div>
-<section class="panel admin-section"><div class="eyebrow">ЩОТИЖНЕВА ПЕРЕВІРКА ВІДНОВЛЕННЯ</div><h2>{% if last_restore_test %}{{ last_restore_test.get_status_display }}{% else %}Ще не виконувалась{% endif %}</h2><p>Щонеділі після часу резервування остання доступна копія перевіряється в окремій тимчасовій базі. Контрольні суми та наявність документів перевіряються автоматично.</p>{% if last_restore_test %}<p>{{ last_restore_test.finished_at|date:'d.m.Y H:i'|default:'Очікує завершення' }} — {{ last_restore_test.message }}</p>{% endif %}</section>
+{% extends 'fleet/admin_base.html' %}{% load static l10n %}{% block extra_css %}{{ block.super }}<link rel="stylesheet" href="{% static 'admin_overview.css' %}">{% endblock %}{% block admin_content %}<div class="admin-overview">
+<section class="admin-overview-health" aria-labelledby="system-health-title">
+  <div class="admin-overview-heading">
+    <h2 id="system-health-title">Стан системи</h2>
+    <a class="btn" href="{% url 'admin_maintenance' %}">Обслуговування →</a>
+  </div>
+  <div class="admin-health-grid">
+    <article class="panel admin-health-card">
+      <div class="admin-health-title"><span class="resource-icon"><img alt="" src="{% static 'cargo-icons/server.svg' %}"></span><h3>Фонове обслуговування</h3></div>
+      <p><span class="admin-status {% if worker_healthy %}admin-status-succeeded{% else %}admin-status-running{% endif %}">{{ worker_label }}</span></p>
+      <p class="admin-health-meta">Останній сигнал · {{ settings.worker_seen_at|date:'d.m.Y H:i'|default:'ще не надходив' }}</p>
+      {% if not worker_healthy %}<p class="admin-health-meta">Перевірте, чи запущено фонове обслуговування Docker.</p>{% endif %}
+    </article>
+    <article class="panel admin-health-card">
+      <div class="admin-health-title"><span class="resource-icon"><img alt="" src="{% static 'cargo-icons/archive.svg' %}"></span><h3>Резервна копія</h3></div>
+      <p><span class="admin-status {% if last_backup %}admin-status-succeeded{% else %}admin-status-running{% endif %}">{% if last_backup %}Є успішна копія{% else %}Ще немає копій{% endif %}</span></p>
+      {% if last_backup %}<p class="admin-health-meta">Створено · {{ last_backup.finished_at|date:'d.m.Y H:i' }}{% if last_backup.size_bytes %} · {{ last_backup.size_bytes|filesizeformat }}{% endif %}</p>{% endif %}
+      <p class="admin-health-meta">База даних і завантажені файли</p>
+    </article>
+    <article class="panel admin-health-card">
+      <div class="admin-health-title"><span class="resource-icon"><img alt="" src="{% static 'cargo-icons/shield.svg' %}"></span><h3>Перевірка відновлення</h3></div>
+      <p><span class="admin-status{% if last_restore_test %} admin-status-{{ last_restore_test.status }}{% endif %}">{% if last_restore_test %}{{ last_restore_test.get_status_display }}{% else %}Ще не перевірено{% endif %}</span></p>
+      {% if last_restore_test.finished_at %}<p class="admin-health-meta">Перевірено · {{ last_restore_test.finished_at|date:'d.m.Y H:i' }}</p>{% endif %}
+      <p class="admin-health-meta">{% if last_restore_test.message %}{{ last_restore_test.message }}{% else %}Щонеділі після резервування{% endif %}</p>
+    </article>
+  </div>
+</section>
 <section class="panel admin-section resource-panel" data-resource-url="{% url 'admin_metrics_data' %}">
-<div class="resource-heading"><div><h2>Навантаження середовища</h2><p class="muted">{{ metrics.scope }}</p></div><span class="resource-status" data-resource-status>Оновлюється кожні 3 с</span></div>
+<div class="resource-heading"><div><h2>Навантаження середовища</h2><p class="muted">{{ metrics.scope }}</p></div><span class="resource-status" data-resource-status>Очікуємо оновлення</span></div>
 <dl class="admin-metrics resource-grid">{% for metric in metrics.rows %}<div class="resource-card" data-resource-key="{{ metric.key }}">
 <dt><span class="resource-icon"><img alt="" src="{% if metric.key == 'disk' %}{% static 'cargo-icons/archive.svg' %}{% elif metric.key == 'memory' %}{% static 'cargo-icons/shield.svg' %}{% elif metric.key == 'network' %}{% static 'cargo-icons/route.svg' %}{% else %}{% static 'cargo-icons/server.svg' %}{% endif %}"></span>{{ metric.label }}</dt>
 <dd data-resource-value>{{ metric.value|default_if_none:'Недоступно' }}</dd>
 <progress class="resource-progress" data-resource-progress max="100" value="{{ metric.percent|unlocalize }}" aria-label="{{ metric.label }}, відсоток використання" {% if metric.percent == None %}hidden{% endif %}></progress>
-<p class="hint" data-resource-hint>{{ metric.hint }}</p></div>{% empty %}<div><dt>Метрики</dt><dd>Недоступно в цьому середовищі</dd></div>{% endfor %}</dl></section>
-<section class="panel admin-section"><h2>Історія технічних вимірювань</h2><p class="muted">Приблизно кожні 5 хвилин; історія очищається за налаштуванням технічного обслуговування. Раніші виміри процесора і пам’яті стосуються контейнера обслуговування, новіші — середовища Docker. Мережа вимірюється в контейнері, який виконав запис.</p>{% for sample in metric_samples %}<div><strong>{{ sample.sampled_at|date:'d.m.Y H:i' }}</strong> {% for metric in sample.rows %} · {{ metric.label }}: {{ metric.value }}{% endfor %}</div>{% empty %}<p>Вимірювань ще немає.</p>{% endfor %}</section>
+<p class="hint" data-resource-hint>{{ metric.hint }}</p>
+<figure class="resource-trend" hidden data-resource-trend>
+  <canvas aria-hidden="true"></canvas><figcaption></figcaption>
+</figure>
+</div>{% empty %}<div><dt>Метрики</dt><dd>Недоступно в цьому середовищі</dd></div>{% endfor %}</dl></section>
+<section class="panel admin-section admin-metric-history" aria-labelledby="metric-history-title">
+  <div class="admin-overview-heading"><h2 id="metric-history-title">Історія навантаження</h2><span class="admin-status">Час Києва</span></div>
+  <div class="resource-chart-controls">
+    <nav aria-label="Період історії">
+      <a class="btn" href="?period=today#metric-history-title"{% if history_preset == 'today' %} aria-current="true"{% endif %}>Сьогодні</a>
+      <a class="btn" href="?period=yesterday#metric-history-title"{% if history_preset == 'yesterday' %} aria-current="true"{% endif %}>Вчора</a>
+      <a class="btn" href="?period=week#metric-history-title"{% if history_preset == 'week' %} aria-current="true"{% endif %}>7 днів</a>
+      <a class="btn" href="?period=month#metric-history-title"{% if history_preset == 'month' %} aria-current="true"{% endif %}>30 днів</a>
+    </nav>
+    <form method="get" action="#metric-history-title">
+      <label>Від <input type="date" name="start" required max="{{ history_today|date:'Y-m-d' }}" value="{{ history_start|date:'Y-m-d' }}"></label>
+      <label>До <input type="date" name="end" required max="{{ history_today|date:'Y-m-d' }}" value="{{ history_end|date:'Y-m-d' }}"></label>
+      <button class="btn" type="submit">Показати</button>
+    </form>
+  </div>
+  {% if history_error %}<p role="alert">{{ history_error }}</p>{% endif %}
+  {{ history_chart|json_script:"resource-history-data" }}
+  <div class="resource-history-chart" data-history-chart hidden>
+    <div class="resource-chart-series" role="group" aria-label="Показник графіка">
+      <button type="button" class="btn" data-series="cpu" aria-pressed="true">Процесор</button>
+      <button type="button" class="btn" data-series="memory" aria-pressed="false">Пам’ять</button>
+      <button type="button" class="btn" data-series="disk" aria-pressed="false">Диск</button>
+      <button type="button" class="btn" data-series="network" aria-pressed="false">Мережа</button>
+    </div>
+    <p class="resource-chart-summary" data-history-summary></p>
+    <canvas tabindex="0" aria-label="Графік навантаження. Стрілки ліворуч і праворуч перемикають вимірювання."></canvas>
+    <p class="resource-chart-reading" data-history-reading aria-live="polite"></p>
+  </div>
+  {% if metric_samples %}
+  <details class="admin-metric-notes resource-raw-data"><summary>Таблиця · останні {{ metric_samples|length }} вимірювань за період</summary>
+  <div class="admin-table admin-history-table" tabindex="0" role="region" aria-label="Таблиця технічних вимірювань">
+    <table>
+      <thead><tr><th scope="col">Дата й час</th><th scope="col">Процесор</th><th scope="col">Пам’ять</th><th scope="col">Диск для копій</th><th scope="col">Мережа</th></tr></thead>
+      <tbody>{% for sample in metric_samples %}
+        <tr><th scope="row">{{ sample.sampled_at|date:'d.m.Y H:i' }}</th>{% for reading in sample.readings %}<td{% if reading.label %} title="{{ reading.label }}"{% endif %}>{{ reading.value|default_if_none:'—' }}{% if forloop.last and reading.hint %}<small>{{ reading.hint|cut:' · тільки контейнер застосунку' }}</small>{% endif %}</td>{% endfor %}</tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  </details>
+  <details class="admin-metric-notes"><summary>Як збираються вимірювання</summary><p>Записи додаються приблизно кожні 5 хвилин. Старі виміри процесора й пам’яті стосуються контейнера обслуговування, новіші — середовища Docker. Мережа показує трафік контейнера, який зробив запис.</p></details>
+  {% else %}<p class="muted">Вимірювань ще немає. Записи додаються приблизно кожні 5 хвилин.</p>{% endif %}
+</section>
 <script src="{% static 'resource_metrics.js' %}" defer></script>
+<script src="{% static 'resource_charts.js' %}" defer></script>
 <section class="admin-section"><div class="section-head"><h2>Останні операції</h2><a href="{% url 'admin_maintenance' %}">Уся історія →</a></div>{% include 'fleet/admin_jobs.html' %}</section>
-{% endblock %}
+</div>{% endblock %}
 
 
 

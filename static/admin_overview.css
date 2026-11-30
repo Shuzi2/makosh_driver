@@ -1,0 +1,104 @@
+.admin-overview {
+    --overview-border: #e0e4e9;
+    --overview-muted: #52616e;
+    --overview-surface: #f5f7f9;
+    min-width: 0;
+}
+
+.admin-overview-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin-bottom: 14px;
+}
+
+.admin-overview .admin-overview-heading h2 { margin: 0; }
+.admin-overview .panel { background: #fff; border-color: var(--overview-border); }
+
+.admin-health-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.admin-overview .admin-health-card {
+    min-width: 0;
+    padding: clamp(16px, 2vw, 24px);
+}
+
+.admin-health-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.admin-health-title h3 { margin: 0; font-size: 15px; }
+.admin-health-card p { margin: 10px 0 0; }
+.admin-health-card .admin-health-meta { color: var(--overview-muted); font-size: 12px; margin-top: 5px; }
+.admin-health-meta, .resource-card dd, .admin-history-table { font-variant-numeric: tabular-nums; }
+.admin-overview .resource-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.admin-overview .resource-card { background: var(--overview-surface); padding: clamp(12px, 1.5vw, 20px); }
+.admin-overview .resource-card dd { margin-top: 14px; font-size: clamp(19px, 2vw, 26px); }
+.admin-overview .resource-card .hint { min-height: unset; color: var(--overview-muted); }
+
+.admin-history-table {
+    border: 1px solid var(--overview-border);
+    border-radius: 12px;
+}
+
+.admin-history-table table { min-width: 620px; border-collapse: collapse; }
+.admin-history-table th, .admin-history-table td { padding: 10px 14px; white-space: nowrap; }
+.admin-history-table thead { background: #edf1f5; color: #273544; }
+.admin-history-table tbody tr:nth-child(even) { background: var(--overview-surface); }
+.admin-history-table tbody th { text-align: left; font-weight: 650; }
+.admin-history-table td small { color: var(--overview-muted); margin-top: 2px; }
+.admin-history-table:focus-visible { outline: 2px solid #c74c1d; outline-offset: 2px; }
+.admin-metric-notes { color: var(--overview-muted); font-size: 13px; margin-top: 14px; }
+.admin-metric-notes summary { cursor: pointer; width: fit-content; }
+.admin-metric-notes p { margin: 6px 0 0; }
+
+.resource-trend { margin: 14px 0 0; }
+.resource-trend canvas, .resource-history-chart canvas {
+    display: block;
+    width: 100%;
+    background: #f5f7f9;
+    border-radius: 9px;
+}
+.resource-trend canvas { height: 56px; }
+.resource-trend figcaption { color: var(--overview-muted); font-size: 11px; margin-top: 5px; }
+.resource-chart-controls { display: flex; flex-wrap: wrap; gap: 12px 22px; align-items: end; }
+.resource-chart-controls nav, .resource-chart-controls form, .resource-chart-series {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 8px;
+}
+.resource-chart-controls label { font-size: 12px; font-weight: 650; }
+.resource-chart-controls input { display: block; margin-top: 4px; min-height: 42px; }
+.resource-chart-controls [aria-current=true], .resource-chart-series [aria-pressed=true] {
+    background: #fff1e8;
+    color: #953910;
+    border-color: #e38b60;
+}
+.resource-history-chart { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--overview-border); }
+.resource-history-chart canvas { height: 215px; cursor: crosshair; }
+.resource-history-chart canvas[hidden] { display: none; }
+.resource-history-chart canvas:focus-visible { outline: 2px solid #c74c1d; outline-offset: 3px; }
+.resource-chart-summary { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.resource-chart-reading { font-size: 12px; color: var(--overview-muted); min-height: 20px; margin: 6px 0 0; }
+.resource-raw-data .admin-history-table { margin-top: 10px; }
+
+@media (max-width: 1050px) {
+    .admin-overview .resource-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 720px) {
+    .admin-health-grid { grid-template-columns: 1fr; gap: 10px; }
+    .admin-overview .admin-section { margin-top: 16px; }
+}
+
+@media (max-width: 390px) {
+    .admin-overview .resource-grid { grid-template-columns: 1fr; }
+}

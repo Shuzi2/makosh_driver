@@ -261,7 +261,11 @@ def resource_metrics():
         delta = total2-total1
         cpu = bounded(100 * (delta-(idle2-idle1)) / delta) if delta > 0 else None
         add('cpu','Процесор Docker VM', f'{cpu:.1f} %' if cpu is not None else 'Недоступно', 'Завантаження всіх ядер віртуального середовища Docker.', cpu)
-        add('network','Мережа контейнера', 'Вхід: '+net_rate(max(0,rx2-rx1)/elapsed), 'Вихід: '+net_rate(max(0,tx2-tx1)/elapsed)+' · тільки контейнер застосунку')
+        rx_rate = max(0, rx2 - rx1) / elapsed
+        tx_rate = max(0, tx2 - tx1) / elapsed
+        add('network', 'Мережа контейнера', 'Вхід: ' + net_rate(rx_rate),
+            'Вихід: ' + net_rate(tx_rate) + ' · тільки контейнер застосунку')
+        rows[-1].update(rx=rx_rate / 1024, tx=tx_rate / 1024)
     except (OSError, ValueError, IndexError):
         add('cpu','Процесор Docker VM','Недоступно','Вимірювання недоступне')
         add('network','Мережа контейнера','Недоступно','Вимірювання недоступне')

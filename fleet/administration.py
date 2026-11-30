@@ -1,5 +1,6 @@
 """Authenticated, audited administration of the local application."""
-from datetime import timedelta
+from datetime import datetime, time, timedelta
+import re
 
 from django.contrib import messages
 from django.core.paginator import Paginator
@@ -119,14 +120,69 @@ def _preview_rows(days):
 def overview(request):
     settings = _settings()
     worker_label, worker_healthy = _worker_state(settings)
+    today = timezone.localdate()
+    presets = {'today': 1, 'yesterday': 1, 'week': 7, 'month': 30}
+    preset = request.GET.get('period', 'today')
+    end = today - timedelta(days=1) if preset == 'yesterday' else today
+    start = end - timedelta(days=presets.get(preset, 1) - 1)
+    period_error = ''
+    if 'start' in request.GET or 'end' in request.GET:
+        field = forms.DateField(input_formats=['%Y-%m-%d'])
+        try:
+            selected_start = field.clean(request.GET.get('start'))
+            selected_end = field.clean(request.GET.get('end'))
+            if not selected_start <= selected_end <= today or (selected_end - selected_start).days >= 30:
+                raise forms.ValidationError('Некоректний період')
+            start, end, preset = selected_start, selected_end, ''
+        except forms.ValidationError:
+            period_error = 'Виберіть період до 30 днів включно, без майбутніх дат.'
+    start_at = timezone.make_aware(datetime.combine(start, time.min))
+    end_at = timezone.make_aware(datetime.combine(end + timedelta(days=1), time.min))
+    samples = list(OperationsMetricSample.objects.filter(
+        sampled_at__gte=start_at, sampled_at__lt=end_at
+    ).order_by('sampled_at'))
+    history = []
+    for sample in reversed(samples[-12:]):
+        readings = {row['key']: row for row in sample.rows if row.get('key')}
+        history.append({
+            'sampled_at': sample.sampled_at,
+            'readings': [readings.get(key) for key in ('cpu', 'memory', 'disk', 'network')],
+        })
     return render(request, 'fleet/admin_overview.html', {
         'settings': settings, 'worker_label': worker_label, 'worker_healthy': worker_healthy,
         'metrics': operations.resource_metrics(),
-        'metric_samples': OperationsMetricSample.objects.order_by('-sampled_at')[:12],
+        'metric_samples': history,
+        'history_chart': {
+            'start': int(start_at.timestamp() * 1000), 'end': int(end_at.timestamp() * 1000),
+            'samples': [_chart_sample(sample) for sample in samples],
+        },
+        'history_start': start, 'history_end': end, 'history_preset': preset,
+        'history_error': period_error, 'history_today': today,
         'last_backup': OperationJob.objects.filter(kind='backup', status='succeeded').order_by('-created_at').first(),
         'last_restore_test': OperationJob.objects.filter(kind='restore_test').order_by('-created_at').first(),
         'jobs': OperationJob.objects.select_related('requested_by').order_by('-created_at')[:5],
     })
+
+
+def _chart_sample(sample):
+    readings = {row['key']: row for row in sample.rows if row.get('key')}
+    point = {'time': int(sample.sampled_at.timestamp() * 1000)}
+    for key in ('cpu', 'memory', 'disk'):
+        row = readings.get(key, {})
+        value = row.get('percent')
+        same_scope = key == 'disk' or 'Docker VM' in row.get('label', '')
+        if same_scope and isinstance(value, (int, float)) and 0 <= value <= 100:
+            point[key] = value
+    network = readings.get('network', {})
+    for key, field in [('rx', 'value'), ('tx', 'hint')]:
+        value = network.get(key)
+        if isinstance(value, (int, float)) and 0 <= value < float('inf'):
+            point[key] = value
+            continue
+        match = re.search(r'([0-9]+(?:[.,][0-9]+)?)\s*(КБ|МБ)/с', network.get(field) or '')
+        if match:
+            point[key] = float(match[1].replace(',', '.')) * (1024 if match[2] == 'МБ' else 1)
+    return point
 
 
 @staff_required
