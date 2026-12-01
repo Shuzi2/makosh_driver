@@ -1,0 +1,6 @@
+{% if trip.fleet_handover_driver %}
+<p class="fleet-handover-summary">
+  <b>Підміна · {{ trip.fleet_handover_driver.full_name }}</b>
+  <span>{{ trip.planned_substitution.location|default:'Місце ще не вказано' }}</span>
+</p>
+{% endif %}

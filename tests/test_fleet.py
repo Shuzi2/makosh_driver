@@ -31,6 +31,24 @@ class FleetTests(TestCase):
         self.override=override_settings(MEDIA_ROOT=self.media.name); self.override.enable()
         self.addCleanup(self.override.disable);self.addCleanup(self.media.cleanup)
     def login_as(self,user): self.client.force_login(user)
+    def test_dashboard_shows_planned_handover_for_current_and_queued_trips(self):
+        self.trip.planned_substitution={'driver':self.spare.pk,'location':'Вінниця, стоянка'}
+        self.trip.save(update_fields=['planned_substitution'])
+        queued=Trip.objects.create(vehicle=self.vehicle,driver=self.driver,origin='Гнівань',destination='Київ',
+                                   cargo='Зерно',planned_tons=20,planned_date=timezone.localdate(),status='queued',
+                                   created_by=self.logistic,planned_substitution={'driver':self.other.pk,'location':'Умань, АЗС'})
+        self.login_as(self.logistic)
+        url=reverse('dashboard')
+        response=self.client.get(url)
+        self.assertContains(response,'class="fleet-handover-summary"',count=2)
+        live=self.client.get(url,{'live':'1'}).json()['cards']
+        self.assertEqual(live.count('class="fleet-handover-summary"'),2)
+        self.assertIn(f'Підміна · {self.spare.full_name}</b>\n  <span>Вінниця, стоянка',live)
+        self.assertIn(f'Підміна · {self.other.full_name}</b>\n  <span>Умань, АЗС',live)
+        queued.planned_substitution={}
+        queued.save(update_fields=['planned_substitution'])
+        self.assertContains(self.client.get(url),'class="fleet-handover-summary"',count=1)
+
     def test_trip_list_shows_trip_vehicle_and_handover_driver(self):
         from fleet.models import TripTransfer
         TripTransfer.objects.create(trip=self.trip, kind='substitution', previous_driver=self.other, next_driver=self.driver, from_vehicle=self.vehicle, to_vehicle=self.vehicle, previous_status='road', next_status='road', moved_by=self.logistic)

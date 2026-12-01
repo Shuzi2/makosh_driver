@@ -158,6 +158,12 @@ def dashboard(request):
     missing=qs.filter(status='completed').annotate(all_signed=signed_expression()).filter(all_signed=False)
     cards=[]
     if request.user.manages_fleet:
+        planned_handovers = [
+            trip for trip in [*active, *queued] if trip.planned_substitution.get('driver')
+        ]
+        replacements = User.objects.in_bulk({trip.planned_substitution['driver'] for trip in planned_handovers})
+        for trip in planned_handovers:
+            trip.fleet_handover_driver = replacements.get(trip.planned_substitution['driver'])
         by_vehicle={t.vehicle_id:t for t in active}
         queue_by_vehicle={}
         for trip in queued:
