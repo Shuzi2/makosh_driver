@@ -1,7 +1,7 @@
 """Accounting parts of a trip that crosses into the following month."""
 from dataclasses import dataclass
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.utils import timezone
 
@@ -56,6 +56,17 @@ class MonthPart:
         values = self.part_amounts
         price, expenses = values.get('price'), values.get('expenses')
         return price - expenses if price is not None and expenses is not None else None
+
+    @property
+    def part_fuel_litres(self):
+        """Allocate recorded trip fuel by distance, preserving the exact total."""
+        total_fuel = self.trip.fuel_used_l
+        total_km = self.trip.distance_km
+        if total_fuel is None or not total_km or self.distance_km is None:
+            return None
+        first_km = self.distance_km if self.part_number == 1 else total_km - self.distance_km
+        first = (total_fuel * first_km / total_km).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        return first if self.part_number == 1 else total_fuel - first
 
 
 def accounting_rows(trip):

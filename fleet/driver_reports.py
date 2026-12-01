@@ -53,9 +53,16 @@ def in_report_period(row,kind,period):
 def finances(trip,inputs):
     if isinstance(trip, MonthPart):
         values = trip.part_amounts
-        return {'price': values.get('price'), 'wage': values.get('wage'),
-                'total': values.get('expenses'), 'profit': trip.part_profit,
-                'report_fuel_litres': None, 'other_uah': None, 'foreign': 0}
+        price, expenses = values.get('price'), values.get('expenses')
+        profit = trip.part_profit
+        km = trip.distance_km
+        litres = trip.part_fuel_litres
+        rate = trip.trip.fuel_used_l / trip.trip.distance_km * 100 if litres is not None and km else None
+        return {'price': price, 'wage': values.get('wage'), 'total': expenses, 'profit': profit,
+                'cost_per_km': expenses / km if expenses is not None and km else None,
+                'profit_per_km': profit / km if profit is not None and km else None,
+                'margin': profit / price * 100 if profit is not None and price else None,
+                'fuel_rate': rate, 'report_fuel_litres': litres, 'other_uah': None, 'foreign': 0}
     from .expense_totals import summarize
     expenses=summarize(trip.expenses.all())
     other_uah=expenses['nonfuel_uah']
@@ -249,7 +256,8 @@ def period_totals(history, trips):
         if isinstance(trip, MonthPart):
             results = finances(trip, None)
             live.append({'kilometers': trip.distance_km, 'revenue': results['price'],
-                         'wage': results['wage'], 'expenses': results['total'], 'profit': results['profit']})
+                         'wage': results['wage'], 'expenses': results['total'], 'profit': results['profit'],
+                         'fuel_litres': results['report_fuel_litres']})
             continue
         try: economics = trip.economics
         except TripEconomics.DoesNotExist: economics = None
@@ -294,10 +302,8 @@ def report_insights(history, trips):
     for trip in trips:
         if isinstance(trip, MonthPart):
             results = finances(trip, None)
-            price, profit = results['price'], results['profit']
-            live.append({'km': trip.distance_km, 'revenue': price, 'profit': profit,
-                         'margin': profit / price * 100 if price and profit is not None else None,
-                         'litres': None})
+            live.append({'km': trip.distance_km, 'revenue': results['price'], 'profit': results['profit'],
+                         'margin': results['margin'], 'litres': results['report_fuel_litres']})
             continue
         try: economics=trip.economics
         except TripEconomics.DoesNotExist: economics=None
@@ -396,6 +402,7 @@ def report_context(driver=None,label=None,period=None,query=''):
                               'current':value} for key,value in row.report_corrections.items()]
     for trip in trips:
         if isinstance(trip, MonthPart):
+            trip.report_finances = finances(trip, None)
             trip.report_fields = {'report_number': f'№{trip.part_label}', 'date': trip.part_date.strftime('%d.%m.%Y'),
                                   'empty_route': '', 'loading': trip.origin, 'unloading': trip.destination,
                                   'route': f'{trip.origin} → {trip.destination}'}

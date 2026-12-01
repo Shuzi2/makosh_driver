@@ -38,11 +38,18 @@ def live_row(trip):
     if isinstance(trip, MonthPart):
         row = [None] * len(HEADERS)
         values = trip.part_amounts
+        metrics = trip.report_finances
+        note = f'Частина {trip.part_number} із 2'
+        if trip.distance_km is None:
+            note += ' · Потрібен одометр'
+        if metrics['report_fuel_litres'] is not None:
+            note += ' · Пальне розподілено за пробігом'
         for index, value in {0: trip.report_fields['report_number'], 1: trip.report_fields['date'],
-                             2: trip.distance_km, 12: values.get('price'),
+                             2: trip.distance_km, 8: metrics['fuel_rate'], 12: values.get('price'),
                              15: trip.origin, 16: trip.destination, 17: trip.report_fields['route'],
                              21: values.get('wage'), 22: values.get('expenses'), 23: trip.part_profit,
-                             28: f'Частина {trip.part_number} із 2' + (' · Потрібен одометр' if trip.distance_km is None else '')}.items():
+                             24: metrics['cost_per_km'], 25: metrics['profit_per_km'],
+                             26: metrics['margin'], 27: metrics['report_fuel_litres'], 28: note}.items():
             row[index] = value
         return row
     fields=trip.economics_form

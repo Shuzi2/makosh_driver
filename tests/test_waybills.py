@@ -46,7 +46,15 @@ class WaybillTests(TestCase):
         report = self.client.get(detail)
         self.assertContains(report, f'№{pk}/1')
         self.assertContains(report, f'№{pk}/2')
+        import re
+        html = report.content.decode()
+        headers = html.split('<table class="driver-sheet">', 1)[1].split('</thead>', 1)[0]
+        for part in (1, 2):
+            cells = html.split(f'id="trip-{pk}-{part}">', 1)[1].split('</tr>', 1)[0]
+            self.assertNotIn('colspan', cells)
+            self.assertEqual(len(re.findall(r'<td\b', cells)), len(re.findall(r'<th\b', headers)))
         self.assertEqual(report.context['period_totals']['live']['kilometers']['value'], 300)
+        self.assertEqual(report.context['period_totals']['live']['fuel_litres']['value'], Decimal('100'))
         self.assertEqual(report.context['period_totals']['live']['revenue']['value'], 10000)
         self.assertEqual(self.client.get(reverse('driver_reports')).context['unique_trip_count'], 1)
         for part, day, distance, price in [(1, '2026-11-30', 120, 4000), (2, '2026-12-01', 180, 6000)]:
@@ -55,6 +63,10 @@ class WaybillTests(TestCase):
             self.assertEqual(len(report.context['trips']), 1)
             self.assertEqual(report.context['period_totals']['live']['revenue']['value'], price)
             self.assertEqual(report.context['period_totals']['live']['kilometers']['value'], distance)
+            metrics = report.context['trips'][0].report_finances
+            self.assertEqual(metrics['report_fuel_litres'], Decimal(40 if part == 1 else 60))
+            self.assertEqual(metrics['margin'], Decimal('45') if part == 1 else Decimal(2800) / 6000 * 100)
+            self.assertEqual(metrics['cost_per_km'], Decimal(2200 if part == 1 else 3200) / distance)
             export = self.client.get(reverse('driver_report_export', args=[self.driver.pk]), period)
             with ZipFile(BytesIO(export.content)) as workbook:
                 self.assertIn(f'№{pk}/{part}'.encode(), workbook.read('xl/worksheets/sheet1.xml'))
