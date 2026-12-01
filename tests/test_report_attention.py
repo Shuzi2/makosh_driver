@@ -1,8 +1,10 @@
+from datetime import datetime
+
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
-from fleet.attention import issue_snapshot, filter_attention
-from fleet.models import User, Vehicle, Trip, TripEconomics, DriverEconomicsDefaults
+from fleet.attention import REPORT_FIELDS, dashboard_attention, issue_snapshot, filter_attention
+from fleet.models import User, Vehicle, Trip, TripStop, TripEconomics, DriverEconomicsDefaults
 
 
 @override_settings(SECURE_SSL_REDIRECT=False, STORAGES={"default":{"BACKEND":"django.core.files.storage.FileSystemStorage"},"staticfiles":{"BACKEND":"django.contrib.staticfiles.storage.StaticFilesStorage"}})
@@ -35,6 +37,32 @@ class ReportAttentionTests(TestCase):
         self.assertFalse(filter_attention(Trip.objects.filter(pk=self.trip.pk),'report').exists())
         TripEconomics.objects.create(trip=self.trip, price=0)
         self.assertIn('Ціна пального',self.report_issues()[0]['missing_report'])
+
+    def test_split_report_checks_both_parts_and_accepts_zero_values(self):
+        self.trip.route_enabled = True
+        self.trip.acceptance_odometer_km = 1000
+        report_fields = {field: '0' for field, _ in REPORT_FIELDS}
+        self.trip.month_split = {
+            'odometer': 1100,
+            'report_inputs': {'1': report_fields, '2': {**report_fields, 'fuel_price': None}},
+            'report_cells': {'2': {'fuel_rate': '0'}},
+        }
+        self.trip.save()
+        for position, kind, completed_at in (
+            (1, 'load', datetime(2026, 11, 30, 23, 30)),
+            (2, 'unload', datetime(2026, 12, 1, 0, 30)),
+        ):
+            TripStop.objects.create(trip=self.trip, position=position, kind=kind, state='completed',
+                                    completed_at=timezone.make_aware(completed_at), planned_tons=10)
+        queryset = Trip.objects.filter(pk=self.trip.pk)
+        self.assertEqual(self.report_issues()[0]['missing_report'],
+                         [f'Частина №{self.trip.pk}/2 — Ціна пального'])
+        self.assertTrue(filter_attention(queryset, 'report').exists())
+        self.trip.month_split['report_inputs']['2']['fuel_price'] = '0'
+        self.trip.save(update_fields=['month_split'])
+        self.assertFalse(self.report_issues())
+        self.assertFalse(filter_attention(queryset, 'report').exists())
+        self.assertNotIn('report', [group['key'] for group in dashboard_attention(queryset)['attention_groups']])
 
     def test_completion_rates_remain_fixed_when_defaults_change(self):
         from fleet.driver_reports import snapshot_completion_rates

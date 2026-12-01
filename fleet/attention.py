@@ -1,16 +1,56 @@
 """One definition of unresolved dispatcher issues for cards and filtered lists."""
 from functools import reduce
 from operator import or_
-from django.db.models import Q, F, Exists, OuterRef, Case, When, Value, IntegerField
-from .models import Trip, Document, TripTransfer, TripStop, DriverEconomicsDefaults
+from django.db.models import Q, F, Exists, OuterRef, Case, When, Value, IntegerField, Subquery
+from django.db.models.functions import TruncMonth
+from .models import Trip, Document, TripTransfer, TripStop, DriverEconomicsDefaults, TripEconomics
+from .month_split import accounting_rows
 
 REPORT_FIELDS = [('price','Ціна рейсу'),('daily_rate','Ставка водія'),('days','Кількість днів'),('bonus_per_km','Бонус водія'),('fuel_price','Ціна пального'),('adblue_price','Ціна AdBlue'),('adblue_rate','Витрата AdBlue'),('depreciation_per_km','Амортизація'),('credit_per_km','Кредит'),('extra_cost','Додаткові витрати')]
+
+
+def missing_split_fields(rows, defaults):
+    from .driver_reports import finances, month_economics, report_kilometers
+
+    missing = []
+    for row in rows:
+        inputs = month_economics(row, defaults)
+        labels = [label for field, label in REPORT_FIELDS if getattr(inputs, field) is None]
+        if report_kilometers(row, inputs) is None:
+            labels.append('Пробіг')
+        if finances(row, inputs)['report_fuel_litres'] is None:
+            labels.append('Витрачене пальне')
+        if labels:
+            missing.append(f'Частина №{row.part_label} — {", ".join(labels)}')
+    return missing
+
+
+def report_condition(queryset, regular):
+    # Narrow the candidates in SQL and use the same split eligibility as the report.
+    stops = TripStop.objects.filter(trip_id=OuterRef('pk')).exclude(state='cancelled')
+    first_load = stops.filter(kind='load').order_by('position', 'pk')
+    last_unload = stops.filter(kind='unload').order_by('-position', '-pk')
+    candidates = queryset.filter(status='completed', route_enabled=True).alias(
+        load_month=TruncMonth(Subquery(first_load.values('completed_at')[:1])),
+        unload_month=TruncMonth(Subquery(last_unload.values('completed_at')[:1])),
+    ).filter(load_month__isnull=False, unload_month__isnull=False).exclude(
+        load_month=F('unload_month'),
+    ).select_related('vehicle', 'economics').prefetch_related('stops')
+    defaults = DriverEconomicsDefaults.objects.filter(pk=1).first() or DriverEconomicsDefaults()
+    split_ids, missing_ids = [], []
+    for trip in candidates:
+        rows = accounting_rows(trip)
+        if len(rows) == 2:
+            split_ids.append(trip.pk)
+            if missing_split_fields(rows, defaults):
+                missing_ids.append(trip.pk)
+    return (regular & ~Q(pk__in=split_ids)) | Q(pk__in=missing_ids)
 
 
 def issue_snapshot(queryset=None):
     """Return current issues; skips belong to an occurrence, not to a whole trip."""
     import hashlib
-    from django.db.models import Subquery, Prefetch
+    from django.db.models import Prefetch
     from .routes import route_document_status
     from .models import AttentionSkip
     base = filter_attention(queryset if queryset is not None else Trip.objects.all(), 'all').select_related('vehicle','driver','economics').prefetch_related('stops',Prefetch('documents',queryset=Document.objects.only('trip_id','stop_id','kind','ttn_number'),to_attr='attention_documents')).annotate(
@@ -28,12 +68,15 @@ def issue_snapshot(queryset=None):
         missing_report=[]
         if trip.status=='completed':
             from .driver_reports import economics_initial
-            from .models import TripEconomics
-            try: values={field:getattr(trip.economics,field) for field,_ in REPORT_FIELDS}
-            except TripEconomics.DoesNotExist: values=economics_initial(trip,None,defaults)
-            missing_report=[label for field,label in REPORT_FIELDS if values.get(field) is None]
-            if trip.distance_km is None: missing_report.append('Пробіг')
-            if trip.fuel_used_l is None: missing_report.append('Витрачене пальне')
+            rows = accounting_rows(trip)
+            if len(rows) == 2:
+                missing_report = missing_split_fields(rows, defaults)
+            else:
+                try: values={field:getattr(trip.economics,field) for field,_ in REPORT_FIELDS}
+                except TripEconomics.DoesNotExist: values=economics_initial(trip,None,defaults)
+                missing_report=[label for field,label in REPORT_FIELDS if values.get(field) is None]
+                if trip.distance_km is None: missing_report.append('Пробіг')
+                if trip.fuel_used_l is None: missing_report.append('Витрачене пальне')
             if missing_report: keys.append('report')
         if trip.status=='completed' and not trip.route_enabled:
             if not trip.attention_signed: keys.append('documents')
@@ -95,13 +138,17 @@ def conditions():
 def filter_attention(queryset,key):
     rules=conditions()
     if key not in [*rules,'all']: return queryset.none()
+    if key in ('all', 'report'):
+        rules['report'] = report_condition(queryset, rules['report'])
     return annotated(queryset).filter(reduce(or_,rules.values()) if key=='all' else rules[key])
 
 def dashboard_attention(queryset):
     base=annotated(queryset)
+    rules=conditions()
+    rules['report'] = report_condition(queryset, rules['report'])
     groups=[]
     for key,title,hint,action in CATEGORIES:
-        matches=base.filter(conditions()[key])
+        matches=base.filter(rules[key])
         count=matches.count()
         if not count: continue
         if key=='acceptance':
@@ -109,4 +156,4 @@ def dashboard_attention(queryset):
         elif key=='cancellation': matches=matches.order_by('cancelled_at','pk')
         else: matches=matches.order_by('completed_at','pk')
         groups.append({'key':key,'title':title,'hint':hint,'action':action,'count':count,'trips':list(matches[:3])})
-    return {'attention_groups':groups,'attention_total':base.filter(reduce(or_,conditions().values())).count() if groups else 0,'attention_issues':sum(group['count'] for group in groups)}
+    return {'attention_groups':groups,'attention_total':base.filter(reduce(or_,rules.values())).count() if groups else 0,'attention_issues':sum(group['count'] for group in groups)}
