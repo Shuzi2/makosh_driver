@@ -26,11 +26,38 @@
   const results=widget.querySelector('[data-settlement-results]'),selection=widget.querySelector('[data-settlement-selection]'),message=widget.querySelector('[data-settlement-message]'),manual=widget.querySelector('[data-settlement-manual]'),reset=widget.querySelector('[data-settlement-reset]');
   const areaFields=widget.querySelector('[data-settlement-areas]');
   const metadata=name=>widget.querySelector('[name$="-'+name+'"]');
+  const country=metadata('country'), domestic=widget.querySelector('[data-settlement-domestic]');
+  const isDomestic=()=>!country||country.value==='UA';
   results.id='settlement-results-'+(++counter);results.setAttribute('role','listbox');
   input.setAttribute('role','combobox');input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-controls',results.id);input.setAttribute('aria-expanded','false');
   let mode=metadata('settlement_code')?.value?'selected':input.value.trim()?'saved':'search',timer=null,controller=null,sequence=0,items=[],active=-1,selectedAddress=input.value;
   const text=(tag,value,className)=>{const node=document.createElement(tag);node.textContent=value;if(className)node.className=className;return node;};
   function close(){clearTimeout(timer);controller?.abort();controller=null;sequence++;results.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;}
+  function updateCountry(){
+   const useDirectory=isDomestic();
+   if(domestic)domestic.hidden=!useDirectory;
+   input.placeholder=useDirectory?'Назва села або міста…':'Місто, вулиця, номер або назва складу';
+   if(useDirectory){
+    input.setAttribute('role','combobox');
+    input.setAttribute('aria-autocomplete','list');
+    input.setAttribute('aria-controls',results.id);
+    input.setAttribute('aria-expanded','false');
+   }else{
+    ['role','aria-autocomplete','aria-controls','aria-expanded'].forEach(name=>input.removeAttribute(name));
+   }
+   alignAddresses();
+  }
+  country?.addEventListener('change',()=>{
+   close();
+   selection.hidden=true;areaFields.hidden=false;reset.hidden=true;manual.hidden=false;mode='search';
+   ['settlement_code','settlement_name','region','district','community'].forEach(name=>{
+    metadata(name).value='';metadata(name).required=false;
+   });
+   message.textContent='Пошук у кодифікаторі: назва, область або громада.';
+   updateCountry();
+   input.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  updateCountry();
   function choose(item){
    close();mode='selected';selectedAddress=item.address;input.value=item.address;selection.replaceChildren();
    ['region','district','community'].forEach(name=>{metadata(name).value=item[name];metadata(name).required=false;});
@@ -45,6 +72,16 @@
   }
   widget.addEventListener('saved-place:select',event=>{
    const place=event.detail;
+   if(country&&country.value!==(place.country||'UA')){
+    country.value=place.country||'UA';
+    country.dispatchEvent(new Event('change',{bubbles:true}));
+   }
+   if(!isDomestic()){
+    input.value=place.address;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    input.dispatchEvent(new Event('change',{bubbles:true}));
+    return;
+   }
    choose({address:place.address,region:place.region,district:place.district,community:place.community,
     code:place.settlement_code,title:place.settlement_name,kind:'Місце',name:place.name});
   });
@@ -68,7 +105,7 @@
    }catch(error){if(error.name!=='AbortError'&&current===sequence){close();message.textContent='Пошук недоступний. Адресу можна ввести вручну.';}}
   }
   input.addEventListener('input',()=>{
-   if(mode==='manual')return;
+   if(!isDomestic()||mode==='manual')return;
    if(mode==='selected'&&input.value.startsWith(selectedAddress))return;
    mode='search';selection.hidden=true;close();const query=input.value.trim();
    ['settlement_code','settlement_name','region','district','community'].forEach(name=>{metadata(name).value='';});areaFields.hidden=false;
@@ -76,6 +113,7 @@
    timer=setTimeout(()=>search(query),250);
   });
   input.addEventListener('keydown',event=>{
+   if(!isDomestic())return;
    if(event.key==='Escape'){close();return;}
    if(results.hidden)return;
    if(event.key==='ArrowDown'||event.key==='ArrowUp'){
@@ -86,7 +124,7 @@
   });
   manual.addEventListener('click',()=>{close();mode='manual';selection.hidden=true;manual.hidden=true;reset.hidden=false;metadata('settlement_code').value='';metadata('settlement_name').value='';areaFields.hidden=false;areaFields.open=true;['region','district','community'].forEach(name=>{metadata(name).required=true;});message.textContent='Заповніть область, район і громаду — водій побачить їх в адресі.';input.focus();alignAddresses();});
   reset.addEventListener('click',()=>{close();mode='search';selection.hidden=true;manual.hidden=false;reset.hidden=true;message.textContent='Введіть назву населеного пункту. Можна додати область або громаду.';input.focus();input.select();});
-  document.addEventListener('click',event=>{if(!widget.contains(event.target))close();});
+  document.addEventListener('click',event=>{if(isDomestic()&&!widget.contains(event.target))close();});
  }
  document.querySelectorAll('[data-settlement-field]').forEach(bind);
  document.addEventListener('route:added',event=>event.target.querySelectorAll('[data-settlement-field]').forEach(bind));

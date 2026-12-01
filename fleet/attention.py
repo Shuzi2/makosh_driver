@@ -25,17 +25,25 @@ def missing_split_fields(rows, defaults):
     return missing
 
 
-def report_condition(queryset, regular):
-    # Narrow the candidates in SQL and use the same split eligibility as the report.
+def with_route_months(queryset):
     stops = TripStop.objects.filter(trip_id=OuterRef('pk')).exclude(state='cancelled')
     first_load = stops.filter(kind='load').order_by('position', 'pk')
     last_unload = stops.filter(kind='unload').order_by('-position', '-pk')
-    candidates = queryset.filter(status='completed', route_enabled=True).alias(
+    return queryset.alias(
         load_month=TruncMonth(Subquery(first_load.values('completed_at')[:1])),
         unload_month=TruncMonth(Subquery(last_unload.values('completed_at')[:1])),
-    ).filter(load_month__isnull=False, unload_month__isnull=False).exclude(
-        load_month=F('unload_month'),
-    ).select_related('vehicle', 'economics').prefetch_related('stops')
+    )
+
+
+def route_months_differ():
+    return (Q(status='completed', route_enabled=True, load_month__isnull=False, unload_month__isnull=False)
+            & ~Q(load_month=F('unload_month')))
+
+
+def report_condition(queryset, regular):
+    candidates = with_route_months(queryset).filter(route_months_differ()).select_related(
+        'vehicle', 'economics',
+    ).prefetch_related('stops')
     defaults = DriverEconomicsDefaults.objects.filter(pk=1).first() or DriverEconomicsDefaults()
     split_ids, missing_ids = [], []
     for trip in candidates:
@@ -53,7 +61,10 @@ def issue_snapshot(queryset=None):
     from django.db.models import Prefetch
     from .routes import route_document_status
     from .models import AttentionSkip
-    base = filter_attention(queryset if queryset is not None else Trip.objects.all(), 'all').select_related('vehicle','driver','economics').prefetch_related('stops',Prefetch('documents',queryset=Document.objects.only('trip_id','stop_id','kind','ttn_number'),to_attr='attention_documents')).annotate(
+    queryset = queryset if queryset is not None else Trip.objects.all()
+    # The snapshot already checks every candidate against the actual report rows.
+    rules = reduce(or_, conditions().values()) | route_months_differ()
+    base = with_route_months(annotated(queryset)).filter(rules).select_related('vehicle','driver','economics').prefetch_related('stops',Prefetch('documents',queryset=Document.objects.only('trip_id','stop_id','kind','ttn_number'),to_attr='attention_documents')).annotate(
         latest_transfer=Subquery(TripTransfer.objects.filter(trip_id=OuterRef('pk')).order_by('-pk').values('pk')[:1]),
     )
     skips = {(s.trip_id,s.category,s.episode):s for s in AttentionSkip.objects.select_related('skipped_by')}

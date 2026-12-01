@@ -1,5 +1,6 @@
 import re, uuid
 from decimal import Decimal
+from .countries import COUNTRY_NAMES
 from .operations_models import OperationsSettings, OperationJob, OperationsMetricSample
 from .permissions_models import DriverPermissionSettings, ModeratorPermissionSettings
 from .mail_models import MailSettings
@@ -121,6 +122,7 @@ class Vehicle(CopySpecifications):
 
 
 class SavedPlace(models.Model):
+    country=models.CharField('Країна',max_length=2,default='UA')
     name=models.CharField('Назва місця',max_length=150)
     operation=models.CharField('Використання',max_length=8,choices=[('both','Завантаження й розвантаження'),('load','Завантаження'),('unload','Розвантаження')],default='both')
     address=models.CharField('Адреса',max_length=250)
@@ -473,6 +475,7 @@ class TripEconomics(models.Model):
     updated_at=models.DateTimeField(auto_now=True)
 
 class TripStop(models.Model):
+    country=models.CharField('Країна',max_length=2,default='UA')
     trip = models.ForeignKey(Trip, on_delete=models.PROTECT, related_name='stops')
     position = models.PositiveSmallIntegerField()
     kind = models.CharField('Операція',max_length=8,choices=[('load','Завантаження'),('unload','Розвантаження')])
@@ -505,7 +508,15 @@ class TripStop(models.Model):
         ordering=['position','pk']
         constraints=[models.CheckConstraint(condition=Q(kind__in=['load','unload']),name='stop_valid_kind'),models.CheckConstraint(condition=Q(state__in=['pending','arrived','completed','cancelled']),name='stop_valid_state')]
     @property
+    def full_address(self):
+        return self.address if self.country == 'UA' else f'{self.address}, {COUNTRY_NAMES[self.country]}'
+
+    @property
     def driver_place(self):
+        if self.country != 'UA':
+            name, _, detail = self.address.partition(',')
+            return {'name': name.strip(), 'region': COUNTRY_NAMES[self.country],
+                    'detail': detail.strip(), 'has_area': True}
         from .settlements import resolve_address,normalize
         source=resolve_address(self.address) if not self.region else None
         name=self.settlement_name or (source['title'] if source else self.address.split(',')[0].strip())
@@ -519,7 +530,7 @@ class TripStop(models.Model):
     def directions_url(self):
         from .locations import directions_url, is_google_maps_link
         if is_google_maps_link(self.google_maps_url): return self.google_maps_url
-        return directions_url(self.address,self.lat,self.lon)
+        return directions_url(self.full_address,self.lat,self.lon)
     @property
     def ttn_numbers(self):
         return list(dict.fromkeys(n.strip() for n in re.split(r'[,;\n]+',self.ttn_number) if n.strip()))

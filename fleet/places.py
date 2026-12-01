@@ -8,7 +8,7 @@ from django.views.decorators.http import require_GET,require_POST
 from .models import SavedPlace,AuditEvent
 from .route_forms import StopForm
 
-COPY_FIELDS=['address','settlement_code','settlement_name','region','district','community','lat','lon','contact_name','contact_phone','contact_phone_alt','notes']
+COPY_FIELDS=['country','address','settlement_code','settlement_name','region','district','community','lat','lon','contact_name','contact_phone','contact_phone_alt','notes']
 
 
 def remember_stop(stop,actor):

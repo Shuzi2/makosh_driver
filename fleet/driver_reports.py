@@ -473,9 +473,9 @@ def report_context(driver=None,label=None,period=None,query=''):
         trip.report_km_manual=(trip.report_economics.report_overrides or {}).get('manual_v2',{}).get('kilometers','') if trip.report_economics else ''
         trip.report_manual=(trip.report_economics.report_overrides or {}).get('manual_v2',{}) if trip.report_economics else {}
         points=[point for point in trip.stops.all() if point.state!='cancelled'] if trip.route_enabled else []
-        loading='; '.join(point.address for point in points if point.kind=='load') or trip.origin
-        unloading='; '.join(point.address for point in points if point.kind=='unload') or trip.destination
-        route_points=[point.address for point in points] if points else [trip.origin,trip.destination]
+        loading='; '.join(point.full_address for point in points if point.kind=='load') or trip.origin
+        unloading='; '.join(point.full_address for point in points if point.kind=='unload') or trip.destination
+        route_points=[point.full_address for point in points] if points else [trip.origin,trip.destination]
         start=(trip.acceptance_location or '').strip()
         if start and (not route_points or start.casefold()!=route_points[0].strip().casefold()):
             route_points.insert(0,start)

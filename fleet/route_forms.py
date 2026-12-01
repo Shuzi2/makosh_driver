@@ -4,16 +4,35 @@ from django.core.exceptions import ValidationError
 from django.forms import BaseModelFormSet, modelformset_factory
 from .models import Trip, TripStop
 from .forms import TripForm
+from .countries import COUNTRIES, COUNTRY_NAMES
 
 
 class StopForm(forms.ModelForm):
+    country = forms.ChoiceField(
+        label='Країна',
+        choices=[('UA', COUNTRY_NAMES['UA']), *(item for item in COUNTRIES if item[0] != 'UA')],
+        initial='UA',
+        required=False,
+        widget=forms.Select(attrs={'required': True}),
+    )
+
+    def clean_country(self):
+        if self.add_prefix('country') not in self.data:
+            return (getattr(self, 'original', {}).get('country') or self.initial.get('country')
+                    or self.instance.country)
+        value = self.cleaned_data['country']
+        if not value:
+            raise ValidationError('Оберіть країну.')
+        return value
+
+
     point_confirmed=forms.BooleanField(required=False,widget=forms.HiddenInput)
     google_maps_confirmed=forms.BooleanField(label='Я перевірив посилання для нової адреси',required=False)
     contact_phone=forms.CharField(label='Телефон',required=False,max_length=40,widget=forms.TextInput(attrs={'type':'tel','placeholder':'+380…'}))
     contact_phone_alt=forms.CharField(label='Додатковий телефон',required=False,max_length=40,widget=forms.TextInput(attrs={'type':'tel','placeholder':'+380…'}))
     class Meta:
         model=TripStop
-        fields=['kind','address','settlement_code','settlement_name','region','district','community','lat','lon','google_maps_url','contact_name','contact_phone','contact_phone_alt','cargo','planned_tons','actual_tons','ttn_number','notes']
+        fields=['kind','country','address','settlement_code','settlement_name','region','district','community','lat','lon','google_maps_url','contact_name','contact_phone','contact_phone_alt','cargo','planned_tons','actual_tons','ttn_number','notes']
         widgets={'settlement_code':forms.HiddenInput,'settlement_name':forms.HiddenInput,'address':forms.TextInput(attrs={'placeholder':'Назва села або міста…','autocomplete':'off'}),'google_maps_url':forms.URLInput(attrs={'placeholder':'https://maps.app.goo.gl/…','inputmode':'url','autocapitalize':'off'}),'notes':forms.Textarea(attrs={'rows':2}),'lat':forms.NumberInput(attrs={'step':'0.000001'}),'lon':forms.NumberInput(attrs={'step':'0.000001'})}
         help_texts={'ttn_number':'Кілька номерів — через крапку з комою. Фото прив’язуються до номера ТТН.','actual_tons':'Необов’язково. Вага саме цієї операції, якщо вона відома.','google_maps_url':'Необов’язково. Вставте посилання з Google Maps. Якщо вказано також точку на карті, водій відкриє саме це посилання.'}
     def clean_google_maps_url(self):
@@ -25,9 +44,36 @@ class StopForm(forms.ModelForm):
     def clean_contact_phone_alt(self): return TripForm.normalize_contact_phone(self.cleaned_data.get('contact_phone_alt',''))
     def clean(self):
         data=super().clean()
+        address = data.get('address', '')
+        country = data.get('country')
+        original = getattr(self, 'original', {})
+        address_changed = (
+            address != original.get('address', self.instance.address)
+            or country != original.get('country', self.instance.country)
+        )
+        if country == 'UA':
+            self.clean_ukrainian_address(data, address, not self.instance.pk or address_changed)
+        elif country:
+            data.update(settlement_code='', settlement_name='', region='', district='', community='')
+        if data.get('contact_name') and not data.get('contact_phone'):
+            self.add_error('contact_phone','Укажіть телефон контактної особи.')
+        if data.get('contact_phone_alt') and not data.get('contact_phone'):
+            self.add_error('contact_phone','Спочатку вкажіть основний телефон.')
+        if data.get('contact_phone_alt') and data.get('contact_phone_alt')==data.get('contact_phone'):
+            self.add_error('contact_phone_alt','Цей номер уже вказаний як основний.')
+        if (data.get('lat') is None)!=(data.get('lon') is None): self.add_error('lat','Потрібні обидві координати.')
+        if original and address_changed and data.get('lat') is not None and (data.get('lat'),data.get('lon'))==(original['lat'],original['lon']) and not data.get('point_confirmed'):
+            self.add_error('address','Адресу змінено. Повторно підтвердьте точку на карті або приберіть координати.')
+        if original and address_changed and data.get('google_maps_url') and data.get('google_maps_url')==original.get('google_maps_url') and not data.get('google_maps_confirmed'):
+            self.add_error('google_maps_url','Адресу змінено. Оновіть посилання, приберіть його або підтвердіть, що воно правильне.')
+        numbers=[n.strip() for n in __import__('re').split(r'[,;\n]+',data.get('ttn_number','')) if n.strip()]
+        if any(len(n)>100 for n in numbers): self.add_error('ttn_number','Один номер ТТН — до 100 символів.')
+        return data
+
+
+    def clean_ukrainian_address(self, data, address, needs_area):
         from .settlements import lookup,resolve_address,normalize
         source=lookup()[0].get(data.get('settlement_code',''))
-        address=data.get('address','')
         if source and normalize(address.split(',')[0]) not in [normalize(source['name']),normalize(source['title'])]:
             self.add_error('address','Населений пункт змінено. Виберіть його з довідника або перейдіть до ручного введення.')
         elif not source and data.get('settlement_code'):
@@ -37,27 +83,10 @@ class StopForm(forms.ModelForm):
             if source:
                 data.update(settlement_code=source['code'],settlement_name=source['title'],region=source['region'],district=source['district'],community=source['community'])
             elif address: data['settlement_name']=address.split(',')[0].strip()
-        original=getattr(self,'original',{})
-        needs_area=not self.instance.pk or address!=original.get('address',self.instance.address)
         special=data.get('settlement_code') in ['UA80000000000093317','UA85000000000065278']
         if needs_area:
             for name in (['region'] if special else ['region','district','community']):
                 if not data.get(name): self.add_error(name,'Укажіть це поле або виберіть населений пункт із кодифікатора.')
-        if data.get('contact_name') and not data.get('contact_phone'):
-            self.add_error('contact_phone','Укажіть телефон контактної особи.')
-        if data.get('contact_phone_alt') and not data.get('contact_phone'):
-            self.add_error('contact_phone','Спочатку вкажіть основний телефон.')
-        if data.get('contact_phone_alt') and data.get('contact_phone_alt')==data.get('contact_phone'):
-            self.add_error('contact_phone_alt','Цей номер уже вказаний як основний.')
-        if (data.get('lat') is None)!=(data.get('lon') is None): self.add_error('lat','Потрібні обидві координати.')
-        original=getattr(self,'original',{})
-        if original and data.get('address')!=original['address'] and data.get('lat') is not None and (data.get('lat'),data.get('lon'))==(original['lat'],original['lon']) and not data.get('point_confirmed'):
-            self.add_error('address','Адресу змінено. Повторно підтвердьте точку на карті або приберіть координати.')
-        if original and data.get('address')!=original.get('address') and data.get('google_maps_url') and data.get('google_maps_url')==original.get('google_maps_url') and not data.get('google_maps_confirmed'):
-            self.add_error('google_maps_url','Адресу змінено. Оновіть посилання, приберіть його або підтвердіть, що воно правильне.')
-        numbers=[n.strip() for n in __import__('re').split(r'[,;\n]+',data.get('ttn_number','')) if n.strip()]
-        if any(len(n)>100 for n in numbers): self.add_error('ttn_number','Один номер ТТН — до 100 символів.')
-        return data
 
 
 class RouteFormSet(BaseModelFormSet):
@@ -94,7 +123,7 @@ class RouteFormSet(BaseModelFormSet):
             if old and old['state'] in ['completed','arrived']:
                 if form.cleaned_data.get('DELETE') or form.cleaned_data.get('kind')!=old['kind']: raise ValidationError('Виконану або розпочату точку не можна видалити чи змінити тип операції.')
             if old and old['state']=='completed' and self.trip and self.trip.is_active:
-                if any(form.cleaned_data.get(field)!=old[field] for field in ['address','lat','lon','google_maps_url']):
+                if any(form.cleaned_data.get(field)!=old[field] for field in ['country','address','lat','lon','google_maps_url']):
                     raise ValidationError('Виконану точку не можна перенаправити. Змініть наступну точку маршруту.')
         if self.trip and self.trip.status in ['completed','cancelled'] and any(not f.instance.pk for f in live): raise ValidationError('До завершеного чи скасованого рейсу не можна додавати нові точки.')
         if live[0].cleaned_data['kind']!='load' or live[-1].cleaned_data['kind']!='unload': raise ValidationError('Маршрут має починатися завантаженням і закінчуватися розвантаженням.')
@@ -123,7 +152,7 @@ class RouteFormSet(BaseModelFormSet):
             position+=1;old=self.original.get(stop.pk)
             stop.trip=trip;stop.position=position
             if not old or any(getattr(stop,f)!=old[f] for f in StopForm.Meta.fields+['position']):
-                redirected=bool(old and old['state']=='arrived' and any(getattr(stop,f)!=old[f] for f in ['address','lat','lon','google_maps_url']))
+                redirected=bool(old and old['state']=='arrived' and any(getattr(stop,f)!=old[f] for f in ['country','address','lat','lon','google_maps_url']))
                 if redirected:
                     stop.state='pending';stop.arrived_at=None
                     from django.utils import timezone

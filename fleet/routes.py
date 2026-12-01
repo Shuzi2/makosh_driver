@@ -130,7 +130,7 @@ def trip_list_route_context(trip):
     live=[s for s in stops if s.state!='cancelled']
     shown=live or stops
     current=trip.current_stop if trip.status in Trip.ACTIVE+['queued'] and trip.route_enabled else None
-    points=[{'address':s.address,'kind':s.kind,'kind_label':s.get_kind_display(),'state':s.state,'completed_at':s.completed_at,'cargo':s.cargo,'tons':s.planned_tons,'current':bool(current and s.pk==current.pk)} for s in shown]
+    points=[{'address':s.full_address,'kind':s.kind,'kind_label':s.get_kind_display(),'state':s.state,'completed_at':s.completed_at,'cargo':s.cargo,'tons':s.planned_tons,'current':bool(current and s.pk==current.pk)} for s in shown]
     if not points:
         points=[{'address':address,'kind':kind,'kind_label':label,'state':'completed' if trip.status=='completed' else 'cancelled' if trip.status=='cancelled' else 'pending','current':False} for address,kind,label in [(trip.origin,'load','Завантаження'),(trip.destination,'unload','Розвантаження')]]
     progress=fleet_route_context(trip) if current else {}

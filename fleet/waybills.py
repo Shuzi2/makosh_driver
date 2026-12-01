@@ -116,7 +116,7 @@ def waybill_data(trip, use_overrides=True):
                 'empty_rows': range(max(0, 16 - len(legs))), 'month_part': trip.part_number,
                 'missing_boundary': trip.distance_km is None}
     stops=list(trip.stops.exclude(state='cancelled').order_by('position','pk')) if trip.route_enabled else []
-    points=[{'address':s.address,'kind':s.kind,'actual_tons':s.actual_tons} for s in stops] or [{'address':trip.origin,'kind':'load','actual_tons':None},{'address':trip.destination,'kind':'unload','actual_tons':trip.actual_tons}]
+    points=[{'address':s.full_address,'kind':s.kind,'actual_tons':s.actual_tons} for s in stops] or [{'address':trip.origin,'kind':'load','actual_tons':None},{'address':trip.destination,'kind':'unload','actual_tons':trip.actual_tons}]
     legs=[{'origin':trip.acceptance_location or 'Не вказано','destination':points[0]['address'],'label':'Без вантажу','distance':trip.empty_distance_km}]
     for index in range(len(points)-1):
         legs.append({'origin':points[index]['address'],'destination':points[index+1]['address'],'label':'З вантажем' if len(points)==2 else 'Ділянка маршруту','distance':trip.loaded_distance_km if len(points)==2 else None})

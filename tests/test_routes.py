@@ -244,7 +244,7 @@ class RouteTests(TestCase):
         data={'vehicle':self.vehicle.pk,'driver':self.driver.pk,'planned_date':timezone.localdate().isoformat(),'scheduling':'current','notes':'Завдання','stops-TOTAL_FORMS':str(len(points)),'stops-INITIAL_FORMS':str(len(points) if trip else 0),'stops-MIN_NUM_FORMS':'0','stops-MAX_NUM_FORMS':'30'}
         for index,point in enumerate(points):
             for key,value in point.items(): data[f'stops-{index}-{key}']=value
-            if not point.get('region') and not point.get('settlement_code'):
+            if point.get('country', 'UA') == 'UA' and not point.get('region') and not point.get('settlement_code'):
                 from fleet.settlements import resolve_address
                 if not resolve_address(point.get('address','')):
                     for key,value in {'region':'Тестова область','district':'Тестовий район','community':'Тестова громада'}.items(): data.setdefault(f'stops-{index}-{key}',value)
@@ -567,6 +567,25 @@ class RouteTests(TestCase):
         response=self.client.get('/');self.assertContains(response,'Точки маршруту');self.assertContains(response,'Забрати 10,000 т')
         self.assertEqual(self.client.get(f'/trips/{trip.pk}/edit/').status_code,403)
         self.client.force_login(self.other);self.assertEqual(self.client.get(f'/trips/{trip.pk}/').status_code,404)
+
+    def test_create_mixed_route_with_freeform_foreign_address(self):
+        response = self.client.get('/trips/new/')
+        self.assertEqual(response.context['route_formset'].forms[0]['country'].value(), 'UA')
+        points = [
+            {'kind':'load', 'address':'Вінниця', 'cargo':'Добрива', 'planned_tons':'24'},
+            {'kind':'unload', 'country':'PL', 'address':'Lublin, ul. Hutnicza 5',
+             'cargo':'Добрива', 'planned_tons':'24', 'contact_name':'Jan', 'contact_phone':'+48500100200'},
+        ]
+        invalid = self.client.post('/trips/new/', {**self.data(points), 'stops-1-country':''})
+        self.assertIn('country', invalid.context['route_formset'].forms[1].errors)
+        trip = self.create(points)
+        loading, unloading = trip.stops.all()
+        self.assertEqual(loading.country, 'UA')
+        self.assertTrue(loading.settlement_code)
+        self.assertEqual((unloading.country, unloading.region, unloading.settlement_code), ('PL', '', ''))
+        self.assertContains(self.client.get(f'/trips/{trip.pk}/'), 'Lublin, ul. Hutnicza 5, Польща')
+        self.client.force_login(self.driver)
+        self.assertContains(self.client.get('/'), 'Польща')
     def test_driver_sees_all_contacts_after_acceptance_and_only_status_controls(self):
         points=self.point_data()
         for index,point in enumerate(points):
