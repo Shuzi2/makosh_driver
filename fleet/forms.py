@@ -232,44 +232,27 @@ class AssignmentForm(forms.Form):
 
 class DriverSubstitutionForm(forms.Form):
     driver = forms.ModelChoiceField(label='Хто продовжить рейс',queryset=User.objects.none())
-    effective_at = forms.DateTimeField(label='Дата й час підміни',required=False,
-        widget=forms.DateTimeInput(attrs={'type':'datetime-local'},format='%Y-%m-%dT%H:%M'),help_text='Час за Києвом. Якщо порожньо — поточний час.')
-    location = forms.CharField(label='Місце підміни',max_length=180,required=False,widget=forms.TextInput(attrs={'placeholder':'Наприклад, Вінниця, стоянка'}))
-    note = forms.CharField(label='Причина / примітка',max_length=1000,required=False,widget=forms.Textarea(attrs={'rows':3,'placeholder':'Наприклад, водій їде відпочивати'}))
+    effective_at = forms.DateTimeField(label='Запланована дата й час підміни',required=False,
+        widget=forms.DateTimeInput(attrs={'type':'datetime-local'},format='%Y-%m-%dT%H:%M'),
+        help_text='Необов’язково. Час за Києвом.')
+    location = forms.CharField(label='Місце підміни',max_length=180,required=False,
+                               widget=forms.TextInput(attrs={'placeholder':'Наприклад, Вінниця, стоянка'}))
+    note = forms.CharField(label='Причина / примітка',max_length=1000,required=False,
+                           widget=forms.Textarea(attrs={'rows':3}))
     revision = forms.DateTimeField(widget=forms.HiddenInput)
-    odometer_km = forms.IntegerField(label='Одометр у момент підміни, км', min_value=0, max_value=9999999, required=False)
-    def __init__(self,*args,trip,planning=False,**kwargs):
+
+    def __init__(self,*args,trip,**kwargs):
         super().__init__(*args,**kwargs)
-        self.planning = planning
+        self.fields['driver'].queryset = User.objects.filter(role='driver',is_active=True).exclude(pk=trip.driver_id).order_by('full_name')
+        self.initial['revision'] = trip.updated_at.isoformat()
         plan = trip.planned_substitution
         if plan:
             from django.utils.dateparse import parse_datetime
             self.initial.update(driver=plan['driver'], location=plan['location'], note=plan['note'])
-            if planning and plan['effective_at']:
+            if plan['effective_at']:
                 self.initial['effective_at'] = timezone.localtime(parse_datetime(plan['effective_at']))
-        busy=Trip.objects.filter(status__in=Trip.ACTIVE).exclude(pk=trip.pk).values('driver_id')
-        drivers=User.objects.filter(role='driver',is_active=True).exclude(pk=trip.driver_id)
-        self.fields['driver'].queryset=(drivers if planning else drivers.exclude(pk__in=busy)).order_by('full_name')
-        self.initial['revision']=trip.updated_at.isoformat()
-        if planning:
-            self.fields.pop('odometer_km')
-            self.fields['effective_at'].label = 'Запланована дата й час підміни'
-            self.fields['effective_at'].help_text = 'Необов’язково. Підміну потрібно підтвердити після фактичної пересадки.'
-        else:
-            self.fields['odometer_km'].disabled = True
-            reading = plan.get('reading')
-            if reading:
-                from django.utils.dateparse import parse_datetime
-                self.initial['odometer_km'] = reading['km']
-                self.initial['effective_at'] = timezone.localtime(parse_datetime(reading['recorded_at']))
-                self.fields['effective_at'].disabled = True
-            self.fields['location'].required = True
-    def clean_effective_at(self):
-        if self.planning:
-            return self.cleaned_data.get('effective_at')
-        value=self.cleaned_data.get('effective_at') or timezone.now()
-        if value>timezone.now(): raise ValidationError('Підміна не може бути в майбутньому.')
-        return value
+
+
 
 class DocumentForm(forms.ModelForm):
     class Meta:

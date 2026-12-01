@@ -124,18 +124,32 @@ def driver_action(request, pk):
 @require_GET
 def driver_finish(request,pk):
     from .views import trips_for
+    from .transfers import handover_block_message
+    from django.contrib import messages
     if request.user.role!='driver': raise PermissionDenied
     trip=get_object_or_404(trips_for(request.user),pk=pk)
+    reason = handover_block_message(trip)
+    if reason:
+        messages.error(request, reason)
+        return redirect('trip_detail',pk=pk)
     if trip.route_enabled:
         from .routes import route_reminder_context
         stop=trip.current_stop
         if not trip.is_active or not stop or stop.kind!='unload' or stop.state!='arrived': return redirect('trip_detail',pk=pk)
         context=route_reminder_context(trip,request.GET.get('actual_tons',''))
         if context['route_last_stop']:
+            reason = handover_block_message(trip, finishing=True)
+            if reason:
+                messages.error(request, reason)
+                return redirect('trip_detail',pk=pk)
             from .finish_details import render_finish
             return render_finish(request,trip,request.GET if request.GET else None)
         if not context['missing_ttn_stops']: return redirect('trip_detail',pk=pk)
         return render(request,'fleet/route_finish_reminder.html',context)
     if trip.status!='unloading': return redirect('trip_detail',pk=pk)
+    reason = handover_block_message(trip, finishing=True)
+    if reason:
+        messages.error(request, reason)
+        return redirect('trip_detail',pk=pk)
     from .finish_details import render_finish
     return render_finish(request,trip,request.GET if request.GET else None)

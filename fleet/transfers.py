@@ -5,6 +5,14 @@ from django.shortcuts import get_object_or_404
 from .models import Trip, Vehicle, User, TripTransfer
 
 
+def handover_block_message(trip, *, finishing=False):
+    if trip.planned_substitution.get('reading'):
+        return 'Одометр підміни збережено. Натисніть «Передати авто», щоб завершити свою ділянку.'
+    if finishing and trip.planned_substitution:
+        return 'У рейсі заплановано підміну. Під час пересадки внесіть одометр і натисніть «Передати авто».'
+    return ''
+
+
 def transfer_trip(pk, driver_id, actor):
     """Move ownership and its vehicle together, preserving historical links."""
     from .views import event
@@ -18,6 +26,8 @@ def transfer_trip(pk, driver_id, actor):
         if not driver.is_active or driver.role!='driver': raise ValidationError('Водій недоступний.')
         if trip.status not in Trip.ACTIVE+['queued']: raise ValidationError('Завершений або скасований рейс не можна передати.')
         if trip.driver_id==driver.pk: return trip,False,False
+        if trip.planned_substitution.get('reading'):
+            raise ValidationError(handover_block_message(trip))
         if trip.transfers.filter(odometer_km__isnull=False).exists():
             raise ValidationError('У рейсі вже зафіксовано пробіг водіїв. Для наступної пересадки використайте «Підміна водія».')
         if trip.vehicle_id!=initial.vehicle_id: raise ValidationError('Авто рейсу вже змінилося. Повторіть передачу з актуальної сторінки.')

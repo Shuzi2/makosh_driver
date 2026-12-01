@@ -1,0 +1,15 @@
+{% if handover_parts %}
+<section class="panel">
+  <h2>Ділянки водіїв</h2>
+  <ul>
+    {% for part in handover_parts %}
+    <li>
+      <strong>{{ part.report_driver_name }}</strong> · {{ part.start_location }} → {{ part.end_location }}
+      {% if part.closed_at %}<span>· Завершено {{ part.closed_at|date:'d.m.Y H:i' }}</span>{% else %}<span>· У дорозі</span>{% endif %}
+      <a href="{% url 'waybill_detail' trip.pk %}?part={{ part.part_number }}">Шляховий №{{ part.part_label }}</a>
+      <a href="{% url 'driver_report_detail' part.driver_id %}?q=%E2%84%96{{ trip.pk }}">Звіт водія</a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}

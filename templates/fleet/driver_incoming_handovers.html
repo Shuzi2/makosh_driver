@@ -2,8 +2,9 @@
 <section class="driver-route-notice" id="handover-{{ handover.trip.pk }}">
   <b>Заплановано прийняття авто · рейс №{{ handover.trip.pk }}</b>
   <p>Ви приймете {{ handover.trip.vehicle.plate }} у водія {{ handover.trip.driver.full_name }}.</p>
+  <p>Поточний етап: <strong>{{ handover.stage }}</strong>{% if handover.progress %} · {{ handover.progress }}{% endif %}</p>
   {% if handover.location %}<p>Місце пересадки: {{ handover.location }}</p>{% endif %}
   {% if handover.time %}<p>Орієнтовно {{ handover.time|date:'d.m.Y H:i' }}</p>{% endif %}
-  <p>Рейс з’явиться після підтвердження пересадки диспетчером.</p>
+  <p>Кнопка «Прийняти рейс» з’явиться, коли водій передасть авто.</p>
 </section>
 {% endfor %}

@@ -72,12 +72,11 @@ class DriverPushTests(TestCase):
         self.trip.acceptance_odometer_km=150000
         self.trip.save()
         self.client.force_login(self.driver)
-        self.client.post(reverse('driver_handover_odometer',args=[self.trip.pk]),
-                         {'odometer_km':150240,'revision':self.trip.updated_at.isoformat()})
+        self.assertRedirects(self.client.post(reverse('driver_handover_odometer',args=[self.trip.pk]),
+                             {'odometer_km':150240,'revision':self.trip.updated_at.isoformat()}),
+                             reverse('dashboard'),fetch_redirect_response=False)
         self.trip.refresh_from_db()
-        self.client.force_login(self.staff)
-        self.assertEqual(self.client.post(url,{'driver':self.other.pk,'location':'Вінниця',
-                                               'revision':self.trip.updated_at.isoformat()}).status_code,302)
+        self.assertEqual(self.trip.driver,self.other)
         self.assertFalse(PushDelivery.objects.filter(kind='staff_handover').exists())
         self.client.force_login(self.other)
         for _ in range(2):

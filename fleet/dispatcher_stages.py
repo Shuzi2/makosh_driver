@@ -55,6 +55,11 @@ def apply_stage(trip,form,actor):
             Q(vehicle=trip.vehicle)|Q(driver=trip.driver)).exists():
         raise forms.ValidationError('Водій або авто вже виконує інший рейс. Спочатку завершіть або передайте його.')
     points=form.points
+    if stage == 'completed' or stage == 'point_done' and points and point == points[-1]:
+        from .transfers import handover_block_message
+        reason = handover_block_message(trip, finishing=True)
+        if reason:
+            raise forms.ValidationError(reason)
     if points:
         cursor=points.index(point) if point else 0
         if stage=='point_done': cursor+=1

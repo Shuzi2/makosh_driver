@@ -401,6 +401,9 @@ def trip_detail(request,pk):
     route_data['driver_delays']=driver_delays
     if trip.planned_substitution:
         route_data['planned_replacement'] = User.objects.filter(pk=trip.planned_substitution['driver']).first()
+    from .month_split import DriverPart, accounting_rows
+    if request.user.manages_fleet:
+        route_data['handover_parts'] = [part for part in accounting_rows(trip) if isinstance(part, DriverPart)]
     from .test_trip_delete import can_delete_test_trip
     route_data['can_delete_test_trip']=can_delete_test_trip(request.user)
     from .dispatcher_stages import DispatcherStageForm
@@ -513,6 +516,12 @@ def trip_status(request,pk):
             messages.error(request,"Цей перехід статусу недоступний."); return trip_response(request,pk)
         if request.user.role == 'driver' and trip.requires_acceptance:
             messages.error(request,'Спочатку прийміть рейс.'); return trip_response(request,pk)
+        from .transfers import handover_block_message
+        if target != 'cancelled' and (request.user.role == 'driver' or target == 'completed'):
+            reason = handover_block_message(trip, finishing=target == 'completed')
+            if reason:
+                messages.error(request, reason)
+                return trip_response(request,pk)
         finish_form=None
         if request.user.role=='driver' and target=='completed':
             from .finish_details import DriverFinishForm,render_finish
@@ -610,12 +619,10 @@ def document_upload(request,pk):
 
 @staff_required
 def driver_substitution(request,pk):
-    from .transfers import substitute_driver
     trip=get_object_or_404(Trip.objects.select_related('vehicle','driver'),pk=pk)
     if trip.status not in [*Trip.ACTIVE, 'queued']:
         messages.error(request,'Підміна доступна для майбутнього або поточного рейсу.')
         return redirect('trip_detail',pk=pk)
-    planning = trip.status == 'queued' or (trip.status == 'planned' and not trip.is_accepted) or request.GET.get('plan') == '1'
     if request.method == 'POST' and request.POST.get('action') == 'cancel_plan':
         with transaction.atomic():
             current = get_object_or_404(Trip.objects.select_for_update(), pk=pk)
@@ -627,46 +634,35 @@ def driver_substitution(request,pk):
                 event(request.user, 'Скасовано план підміни водія', current)
                 messages.success(request, 'План підміни скасовано.')
         return redirect('trip_detail', pk=pk)
-    form=DriverSubstitutionForm(request.POST if request.method=='POST' else None,trip=trip,planning=planning)
+    form=DriverSubstitutionForm(request.POST if request.method=='POST' else None,trip=trip)
     if request.method=='POST' and form.is_valid():
         try:
             data = form.cleaned_data
-            if planning:
-                with transaction.atomic():
-                    current = get_object_or_404(Trip.objects.select_for_update(), pk=pk)
-                    if current.updated_at != data['revision'] or current.status not in [*Trip.ACTIVE, 'queued']:
-                        raise ValidationError('Рейс уже змінився. Відкрийте планування підміни повторно.')
-                    plan = {
-                        'driver': data['driver'].pk, 'location': data['location'], 'note': data['note'],
-                        'effective_at': data['effective_at'].isoformat() if data['effective_at'] else '',
-                    }
-                    previous = current.planned_substitution
-                    itinerary = ('driver', 'location', 'effective_at')
-                    route_changed = any(previous.get(field) != plan[field] for field in itinerary)
-                    if not route_changed and 'reading' in previous:
-                        plan['reading'] = previous['reading']
-                    if plan != previous:
-                        current.planned_substitution = plan
-                        current.save(update_fields=['planned_substitution', 'updated_at'])
-                        event(request.user, 'Заплановано підміну водія', current, data['driver'].full_name)
-                    if route_changed:
-                        from .driver_notifications import notify_handover_plan
-                        notify_handover_plan(current, data['driver'])
-                messages.success(request, 'Підміну заплановано. Підтвердьте її під час пересадки.')
-            else:
-                from django.utils.dateparse import parse_datetime
-
-                reading = trip.planned_substitution.get('reading')
-                if not reading or reading['driver'] != trip.driver_id or trip.planned_substitution['driver'] != data['driver'].pk:
-                    raise ValidationError('Спочатку заплануйте підміну й дочекайтеся показника одометра від водія, який передає авто.')
-                substitute_driver(pk,data['driver'].pk,request.user,data['revision'],
-                                  parse_datetime(reading['recorded_at']),data['location'],data['note'],reading['km'])
-                messages.success(request,'Водія підмінено. Новий водій продовжить із поточного етапу рейсу.')
+            with transaction.atomic():
+                current = get_object_or_404(Trip.objects.select_for_update(), pk=pk)
+                if current.updated_at != data['revision'] or current.status not in [*Trip.ACTIVE, 'queued']:
+                    raise ValidationError('Рейс уже змінився. Відкрийте планування підміни повторно.')
+                plan = {
+                    'driver': data['driver'].pk, 'location': data['location'], 'note': data['note'],
+                    'effective_at': data['effective_at'].isoformat() if data['effective_at'] else '',
+                }
+                previous = current.planned_substitution
+                itinerary = ('driver', 'location', 'effective_at')
+                route_changed = any(previous.get(field) != plan[field] for field in itinerary)
+                if not route_changed and 'reading' in previous:
+                    plan['reading'] = previous['reading']
+                if plan != previous:
+                    current.planned_substitution = plan
+                    current.save(update_fields=['planned_substitution', 'updated_at'])
+                    event(request.user, 'Заплановано підміну водія', current, data['driver'].full_name)
+                if route_changed:
+                    from .driver_notifications import notify_handover_plan
+                    notify_handover_plan(current, data['driver'])
+            messages.success(request, 'Підміну заплановано. Водії передадуть авто в кабінетах.')
             return redirect('trip_detail',pk=pk)
         except ValidationError as exc: form.add_error(None,exc)
         except IntegrityError: form.add_error(None,'Новий водій уже отримав інший рейс. Оновіть дані та виберіть вільного водія.')
-    return render(request,'fleet/driver_substitution.html',{'trip':trip,'form':form,'planning':planning,
-                  'handover_reading':trip.planned_substitution.get('reading')})
+    return render(request,'fleet/driver_substitution.html',{'trip':trip,'form':form})
 
 @login_required
 @require_GET

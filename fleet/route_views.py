@@ -28,6 +28,13 @@ def stop_action(request,pk):
         if not stop or str(stop.pk)!=request.POST.get('stop_id'):
             messages.error(request,'Ця точка вже не є поточною. Перевірте маршрут.');return trip_response(request,pk)
         mode=request.POST.get('stop_mode')
+        final = mode == 'depart' and not trip.stops.filter(state__in=['pending','arrived']).exclude(pk=stop.pk).exists()
+        if request.user.role == 'driver' or final:
+            from .transfers import handover_block_message
+            reason = handover_block_message(trip, finishing=final)
+            if reason:
+                messages.error(request, reason)
+                return trip_response(request,pk)
         if mode=='arrive' and stop.state=='pending':
             stop.state='arrived';stop.arrived_at=timezone.now();stop.save(update_fields=['state','arrived_at'])
             trip.status='loading' if stop.kind=='load' else 'unloading'
@@ -43,7 +50,6 @@ def stop_action(request,pk):
                     empty_distance=forms.IntegerField(min_value=0,max_value=20000).clean(request.POST.get('empty_distance_km'))
                 except ValidationError:
                     messages.error(request,'Вкажіть переїзд до завантаження від 0 до 20 000 км.');return trip_response(request,pk)
-            final=not trip.stops.filter(state__in=['pending','arrived']).exclude(pk=stop.pk).exists()
             finish_form=None
             if request.user.role=='driver' and final:
                 from .finish_details import DriverFinishForm,render_finish

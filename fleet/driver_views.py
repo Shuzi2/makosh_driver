@@ -2,10 +2,10 @@
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.contrib import messages
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404, render, redirect
 from .forms import DocumentForm
-from .models import Trip
+from .models import Trip, Vehicle
 from .trip_stages import status_label, stage_progress, driver_stage_progress, driver_journey_progress, LABELS
 import hashlib
 import json
@@ -23,11 +23,26 @@ def incoming_handover_trips(user):
 
 
 def incoming_handover_cards(user):
-    return [
-        {'trip': trip, 'location': trip.planned_substitution['location'],
-         'time': parse_datetime(trip.planned_substitution['effective_at'] or '')}
-        for trip in incoming_handover_trips(user).select_related('driver', 'vehicle').order_by('planned_date', 'pk')
-    ]
+    from .routes import fleet_route_context
+
+    trips = incoming_handover_trips(user).select_related('driver', 'vehicle').prefetch_related('stops')
+    cards = []
+    for trip in trips.order_by('planned_date', 'pk'):
+        route = fleet_route_context(trip) if trip.is_active else {}
+        if trip.status == 'queued':
+            stage = 'Рейс у черзі'
+        elif trip.status == 'planned':
+            stage = status_label(trip)
+        else:
+            stage = route.get('label') or status_label(trip)
+        cards.append({
+            'trip': trip,
+            'location': trip.planned_substitution['location'],
+            'time': parse_datetime(trip.planned_substitution['effective_at'] or ''),
+            'stage': stage,
+            'progress': route.get('progress', ''),
+        })
+    return cards
 
 
 @login_required
@@ -35,29 +50,36 @@ def incoming_handover_cards(user):
 def driver_handover_odometer(request, pk):
     if request.user.role != 'driver':
         raise PermissionDenied
-    from .transfers import validate_handover_odometer
-    from .views import event
+    from .transfers import substitute_driver
 
-    with transaction.atomic():
-        trip = get_object_or_404(Trip.objects.select_for_update(), pk=pk, driver=request.user, status__in=Trip.ACTIVE)
-        if not trip.is_accepted or not trip.planned_substitution or request.POST.get('revision') != trip.updated_at.isoformat():
-            messages.error(request, 'План підміни змінився або рейс ще не прийнято. Перевірте актуальні дані.')
-            return redirect('trip_detail', pk=pk)
-        try:
+    own = Trip.objects.filter(pk=pk, driver=request.user, status__in=Trip.ACTIVE)
+    initial = get_object_or_404(own.only('vehicle_id'))
+    try:
+        with transaction.atomic():
+            Vehicle.objects.select_for_update().get(pk=initial.vehicle_id)
+            trip = get_object_or_404(own.select_for_update())
+            plan = trip.planned_substitution
+            if (trip.vehicle_id != initial.vehicle_id or not trip.is_accepted or not plan
+                    or request.POST.get('revision') != trip.updated_at.isoformat()):
+                raise ValidationError('План підміни змінився або рейс ще не прийнято. Перевірте актуальні дані.')
             raw = request.POST.get('odometer_km', '').strip()
             if not raw.isascii() or not raw.isdecimal() or len(raw) > 7:
                 raise ValidationError('Введіть цілий показник одометра, до 7 цифр.')
-            reading = int(raw)
-            validate_handover_odometer(trip, reading)
-        except ValidationError as exc:
-            messages.error(request, exc.messages[0])
-            return redirect('trip_detail', pk=pk)
-        trip.planned_substitution = {**trip.planned_substitution,
-            'reading': {'km': reading, 'driver': request.user.pk, 'recorded_at': timezone.now().isoformat()}}
-        trip.save(update_fields=['planned_substitution', 'updated_at'])
-        event(request.user, 'Водій вніс одометр підміни', trip, f'{reading} км')
-    messages.success(request, 'Одометр збережено. Диспетчер може підтвердити пересадку.')
-    return redirect('trip_detail', pk=pk)
+            location = request.POST.get('location', plan.get('location', '')).strip()
+            if not location or len(location) > 180:
+                raise ValidationError('Вкажіть фактичне місце пересадки, до 180 символів.')
+            recorded = plan.get('reading') or {}
+            effective = parse_datetime(recorded['recorded_at']) if recorded.get('driver') == request.user.pk else None
+            substitute_driver(pk, plan['driver'], request.user, trip.updated_at, effective_at=effective,
+                              location=location, note=plan.get('note', ''), odometer_km=int(raw))
+    except ValidationError as exc:
+        messages.error(request, exc.messages[0])
+        return redirect('trip_detail', pk=pk)
+    except IntegrityError:
+        messages.error(request, 'Водій на підміну щойно отримав інший рейс. Спробуйте після його завершення.')
+        return redirect('trip_detail', pk=pk)
+    messages.success(request, 'Авто передано. Вашу ділянку рейсу закрито.')
+    return redirect('dashboard')
 
 
 def driver_update_version(user):
@@ -159,7 +181,11 @@ def driver_home(request, selected_trip=None):
                          if needs_acceptance else None)
     if needs_acceptance: action,next_status='Прийняти рейс','accepted'
     from .routes import route_context, fleet_ttn_summary
+    from .transfers import handover_block_message
     route_data=route_context(trip)
+    finishing = (route_data.get('route_last_stop') and route_data.get('stop_mode') == 'depart'
+                 if trip and trip.route_enabled else next_status == 'completed')
+    handover_block = handover_block_message(trip, finishing=finishing) if handover and trip.is_active else ''
     history_trips=list(history.prefetch_related('documents','stops')[:20])
     for past in history_trips:
         past.ttn_summary=fleet_ttn_summary(past)
@@ -195,6 +221,7 @@ def driver_home(request, selected_trip=None):
         'handover_plan':handover, 'handover_replacement':replacement,
         'handover_time':parse_datetime(handover.get('effective_at') or ''),
         'handover_revision':trip.updated_at.isoformat() if handover else '',
+        'handover_block':handover_block,
         'received_handover':received_handover,
     })
 

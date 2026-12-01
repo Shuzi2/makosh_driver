@@ -353,6 +353,27 @@ class RouteTests(TestCase):
         return self.client.post(f'/driver/trips/{trip.pk}/action/',{'action':'stop','stop_id':stop.pk,'stop_mode':mode,'expected_revision':trip.updated_at.isoformat(),'request_id':str(uuid.uuid4()),**extra})
     def accept(self,trip):
         self.client.force_login(self.driver);self.client.post(f'/trips/{trip.pk}/accept/',{'acceptance_location':'м. Вінниця, база','acceptance_odometer_km':'150000'});trip.refresh_from_db()
+
+    def test_final_stop_cannot_finish_trip_with_pending_handover(self):
+        trip=self.create([{'kind':'load','address':'Вінниця','cargo':'Добрива','planned_tons':24},
+                          {'kind':'unload','address':'Гайсин','cargo':'Добрива','planned_tons':24}])
+        self.accept(trip)
+        trip.stops.filter(kind='load').update(state='completed',completed_at=timezone.now())
+        unload=trip.stops.get(kind='unload')
+        unload.state='arrived'
+        unload.save(update_fields=['state'])
+        trip.status='unloading'
+        trip.planned_substitution={'driver':self.other.pk,'location':'Стоянка','effective_at':'','note':''}
+        trip.save(update_fields=['status','planned_substitution','updated_at'])
+        self.assertContains(self.client.get('/'),'У рейсі заплановано підміну')
+        self.assertNotContains(self.client.get('/'),'Розвантажився — завершити рейс')
+        self.assertEqual(self.client.get(reverse('driver_finish',args=[trip.pk])).status_code,302)
+        response=self.act(trip,'depart',unload)
+        self.assertEqual(response.json()['outcome'],'rejected')
+        trip.refresh_from_db()
+        unload.refresh_from_db()
+        self.assertEqual((trip.status,unload.state),('unloading','arrived'))
+        self.assertIsNone(trip.completed_at)
     def upload(self,trip,stop,number='',kind='signed_ttn'):
         return self.client.post(f'/trips/{trip.pk}/documents/',{'stop':stop.pk,'kind':kind,'ttn_number':number,'file':SimpleUploadedFile('signed.pdf',b'%PDF-1.4\n test',content_type='application/pdf')})
 

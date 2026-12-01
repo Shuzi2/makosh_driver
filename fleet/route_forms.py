@@ -126,6 +126,13 @@ class RouteFormSet(BaseModelFormSet):
                 if any(form.cleaned_data.get(field)!=old[field] for field in ['country','address','lat','lon','google_maps_url']):
                     raise ValidationError('Виконану точку не можна перенаправити. Змініть наступну точку маршруту.')
         if self.trip and self.trip.status in ['completed','cancelled'] and any(not f.instance.pk for f in live): raise ValidationError('До завершеного чи скасованого рейсу не можна додавати нові точки.')
+        if self.trip and self.trip.is_active and all(
+            f.instance.pk and self.original[f.instance.pk]['state'] == 'completed' for f in live
+        ):
+            from .transfers import handover_block_message
+            reason = handover_block_message(self.trip, finishing=True)
+            if reason:
+                raise ValidationError(reason)
         if live[0].cleaned_data['kind']!='load' or live[-1].cleaned_data['kind']!='unload': raise ValidationError('Маршрут має починатися завантаженням і закінчуватися розвантаженням.')
         balances={};total=Decimal('0')
         for form in live:

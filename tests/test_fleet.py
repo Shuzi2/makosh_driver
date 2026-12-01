@@ -493,13 +493,9 @@ class FleetTests(TestCase):
         self.trip.planned_substitution={'driver':self.spare.pk,'location':'Вінниця, стоянка','effective_at':'','note':'',
                                         'reading':{'driver':self.driver.pk,'km':150240,'recorded_at':effective.isoformat()}}
         self.trip.save()
-        self.login_as(self.logistic);url=self.url('driver_substitution',self.trip.pk)
-        response=self.client.get(url)
-        self.assertEqual(response.status_code,200)
-        self.assertContains(self.client.get('/'),'Підміна водія')
-        revision=response.context['form'].initial['revision']
-        response=self.client.post(url,{'driver':self.spare.pk,'revision':revision,'location':'Вінниця, стоянка','note':'Попередній водій їде відпочивати','odometer_km':150999})
-        self.assertRedirects(response,self.url('trip_detail',self.trip.pk),fetch_redirect_response=False)
+        url=self.url('driver_handover_odometer',self.trip.pk)
+        response=self.client.post(url,{'revision':self.trip.updated_at.isoformat(),'location':'Вінниця, стоянка','odometer_km':150240})
+        self.assertRedirects(response,reverse('dashboard'),fetch_redirect_response=False)
         self.trip.refresh_from_db()
         self.assertEqual(self.trip.driver_id,self.spare.pk)
         self.assertEqual(self.trip.vehicle_id,self.vehicle.pk)
@@ -517,7 +513,8 @@ class FleetTests(TestCase):
         self.assertEqual(transfer.effective_at,effective)
         self.assertEqual(transfer.odometer_km,150240)
         self.assertEqual(transfer.location,'Вінниця, стоянка')
-        self.assertTrue(self.trip.events.filter(action='Підміна водія',actor=self.logistic,detail__contains='Вінниця').exists())
+        self.assertTrue(self.trip.events.filter(action='Підміна водія',actor=self.driver,detail__contains='Вінниця').exists())
+        self.login_as(self.logistic)
         response=self.client.get(self.url('vehicle_history',self.vehicle.pk))
         self.assertContains(response,'Вінниця, стоянка');self.assertContains(response,'У дорозі')
         self.vehicle.refresh_from_db();self.assertEqual(self.vehicle.default_driver_id,self.driver.pk)
@@ -527,42 +524,47 @@ class FleetTests(TestCase):
         self.accept();self.client.post(self.url('trip_status',self.trip.pk),{'status':'unloading'})
         self.trip.refresh_from_db();self.assertEqual(self.trip.status,'unloading')
     def test_substitution_rejects_busy_driver_and_driver_permissions(self):
-        self.trip.status='road';self.trip.save();self.login_as(self.logistic)
+        self.trip.status='road';self.trip.acceptance_odometer_km=150000;self.trip.save();self.login_as(self.logistic)
         url=self.url('driver_substitution',self.trip.pk);response=self.client.get(url)
-        self.assertNotIn(self.other,response.context['form'].fields['driver'].queryset)
-        data={'driver':self.other.pk,'revision':response.context['form'].initial['revision']}
-        self.assertEqual(self.client.post(url,data).status_code,200)
+        self.assertIn(self.other,response.context['form'].fields['driver'].queryset)
+        data={'driver':self.other.pk,'revision':response.context['form'].initial['revision'],'location':'Стоянка'}
+        self.assertEqual(self.client.post(url,data).status_code,302)
+        self.login_as(self.driver)
+        self.accept()
+        self.trip.refresh_from_db()
+        result=self.client.post(self.url('driver_handover_odometer',self.trip.pk),
+                                {'revision':self.trip.updated_at.isoformat(),'odometer_km':150240},follow=True)
+        self.assertContains(result,'Цей водій уже виконує інший рейс')
         self.trip.refresh_from_db();self.assertEqual(self.trip.driver_id,self.driver.pk)
         self.assertEqual(self.trip.status,'road');self.assertFalse(self.trip.transfers.exists())
         self.login_as(self.driver)
         self.assertEqual(self.client.get(url).status_code,403)
         self.assertEqual(self.client.post(url,data).status_code,403)
-    def test_substitution_stale_form_and_invalid_dates_do_not_change_trip(self):
+    def test_substitution_stale_plan_and_invalid_odometer_do_not_change_trip(self):
         self.trip.status='road';self.trip.acceptance_odometer_km=150000;self.trip.save()
         self.login_as(self.logistic);url=self.url('driver_substitution',self.trip.pk)
         revision=self.client.get(url).context['form'].initial['revision']
         data={'driver':self.spare.pk,'revision':revision,'odometer_km':150000,'location':'Стоянка'}
-        for value in [(timezone.now()+timedelta(days=1)).isoformat(),(self.trip.created_at-timedelta(days=1)).isoformat()]:
-            self.assertEqual(self.client.post(url,{**data,'effective_at':value}).status_code,200)
-            self.assertFalse(self.trip.transfers.exists())
-        self.trip.planned_substitution={'driver':self.spare.pk,'location':'Стоянка','effective_at':'','note':'',
-            'reading':{'driver':self.driver.pk,'km':150000,'recorded_at':timezone.now().isoformat()}}
         self.trip.notes='Рейс уже оновлено';self.trip.save()
         self.assertContains(self.client.post(url,data),'Рейс уже змінився')
         self.trip.refresh_from_db();self.assertEqual(self.trip.driver_id,self.driver.pk)
-        self.finish()
-        self.assertEqual(self.client.post(url,data).status_code,302)
+        self.assertEqual(self.client.post(url,{**data,'revision':self.trip.updated_at.isoformat()}).status_code,302)
+        self.login_as(self.driver)
+        self.accept()
+        self.trip.refresh_from_db()
+        response=self.client.post(self.url('driver_handover_odometer',self.trip.pk),
+                                  {'odometer_km':149999,'revision':self.trip.updated_at.isoformat()},follow=True)
+        self.assertContains(response,'Перевірте початковий одометр')
         self.assertFalse(self.trip.transfers.exists())
     def test_substitution_double_submission_does_not_duplicate_history(self):
         self.trip.status='road';self.trip.acceptance_odometer_km=150000
-        self.trip.planned_substitution={'driver':self.spare.pk,'location':'Стоянка','effective_at':'','note':'',
-            'reading':{'driver':self.driver.pk,'km':150000,'recorded_at':timezone.now().isoformat()}}
+        self.trip.accepted_by=self.driver;self.trip.accepted_at=timezone.now()
+        self.trip.planned_substitution={'driver':self.spare.pk,'location':'Стоянка','effective_at':'','note':''}
         self.trip.save()
-        self.login_as(self.logistic);url=self.url('driver_substitution',self.trip.pk)
-        revision=self.client.get(url).context['form'].initial['revision']
-        data={'driver':self.spare.pk,'revision':revision,'odometer_km':150000,'location':'Стоянка'}
+        self.login_as(self.driver);url=self.url('driver_handover_odometer',self.trip.pk)
+        data={'revision':self.trip.updated_at.isoformat(),'odometer_km':150000,'location':'Стоянка'}
         self.assertEqual(self.client.post(url,data).status_code,302)
-        self.client.post(url,data)
+        self.assertEqual(self.client.post(url,data).status_code,404)
         self.assertEqual(self.trip.transfers.filter(kind='substitution').count(),1)
 
     def test_planned_substitution_splits_reports_and_waybills_at_actual_reading(self):
@@ -578,24 +580,41 @@ class FleetTests(TestCase):
         self.assertFalse(self.trip.transfers.exists())
         self.login_as(self.spare)
         self.assertContains(self.client.get('/'),'Заплановано прийняття авто')
-        self.assertNotContains(self.client.get('/'),'Зберегти одометр для підміни')
+        self.assertContains(self.client.get(reverse('driver_trips')),'Рейс у черзі')
+        version=self.client.get(reverse('driver_updates')).json()['version']
+        self.assertNotContains(self.client.get('/'),'Передати авто · зберегти одометр')
         self.trip.status='road';self.trip.acceptance_odometer_km=150000
         self.trip.accepted_by=self.driver;self.trip.accepted_at=timezone.now();self.trip.save()
+        self.assertContains(self.client.get(reverse('driver_trips')),'Поточний етап: <strong>У дорозі</strong>')
+        self.assertNotEqual(self.client.get(reverse('driver_updates')).json()['version'],version)
         odometer_url=reverse('driver_handover_odometer',args=[self.trip.pk])
         data={'odometer_km':'150240','revision':self.trip.updated_at.isoformat()}
         self.assertEqual(self.client.post(odometer_url,data).status_code,404)
         self.login_as(self.driver)
-        self.assertContains(self.client.get('/'),'Зберегти одометр для підміни')
+        handover_page=self.client.get('/')
+        self.assertContains(handover_page,'Передати авто · зберегти одометр')
+        self.assertContains(handover_page,f'data-confirm-title="Передати рейс №{self.trip.pk}?"')
+        self.assertContains(handover_page,f'зникне з ваших активних завдань і з’явиться у водія {self.spare.full_name}')
         self.assertEqual(self.client.post(odometer_url,data).status_code,302)
         self.trip.refresh_from_db()
-        self.assertEqual(self.trip.planned_substitution['reading']['km'],150240)
-        self.login_as(self.logistic)
-        form=self.client.get(url).context['form']
-        self.assertEqual(form.initial['driver'],self.spare.pk)
-        self.assertEqual(self.client.post(url, {'driver':self.spare.pk,'revision':form.initial['revision'],
-                                               'location':'Стоянка','odometer_km':150240}).status_code,302)
-        self.trip.refresh_from_db()
+        self.assertEqual(self.trip.transfers.get().odometer_km,150240)
+        self.assertEqual(self.trip.driver,self.spare)
+        self.assertEqual(self.client.post(reverse('trip_status',args=[self.trip.pk]),{'status':'unloading'}).status_code,404)
+        self.assertEqual(self.trip.status,'road')
         self.assertFalse(self.trip.planned_substitution)
+        self.login_as(self.driver)
+        self.assertEqual(self.client.get(reverse('trip_detail',args=[self.trip.pk])).status_code,404)
+        self.login_as(self.spare)
+        self.assertContains(self.client.get('/'),'Прийняти рейс')
+        self.login_as(self.logistic)
+        summary=self.client.get(reverse('trip_detail',args=[self.trip.pk]))
+        self.assertContains(summary,'Ділянки водіїв')
+        self.assertContains(summary,f'Шляховий №{self.trip.pk}/В1')
+        self.assertContains(summary,f'Шляховий №{self.trip.pk}/В2')
+        waybills=self.client.get(reverse('waybill_list'))
+        sections={item.driver_id:item for item in waybills.context['trips'] if item.pk==self.trip.pk}
+        self.assertIsNotNone(sections[self.driver.pk].closed_at)
+        self.assertIsNone(sections[self.spare.pk].closed_at)
         from zipfile import ZipFile
         from fleet.models import TripEconomics
         TripEconomics.objects.create(trip=self.trip,daily_rate=100,bonus_per_km=2)
@@ -629,6 +648,10 @@ class FleetTests(TestCase):
         self.assertEqual(row.part_fuel_litres,Decimal('78'))
         self.assertEqual(report.context['trip_count'],1)
         self.assertEqual(report.context['period_totals']['live']['wage']['value'],Decimal('620'))
+        waybills=self.client.get(reverse('waybill_list'),{'driver':self.spare.full_name})
+        second,=[item for item in waybills.context['trips'] if item.pk==self.trip.pk]
+        self.assertEqual(second.driver_id,self.spare.pk)
+        self.assertIsNotNone(second.closed_at)
     def test_dispatcher_edits_contacts_and_driver_gets_new_version_without_status_reset(self):
         self.login_as(self.driver);self.accept()
         self.client.post(self.url('trip_status',self.trip.pk),{'status':'loading'})
