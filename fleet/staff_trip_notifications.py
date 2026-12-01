@@ -3,6 +3,7 @@ from .push import enqueue_staff, staff_can_receive
 
 LABELS={
     'accepted':'Водій прийняв рейс',
+    'handover_accepted':'Прийняв авто після підміни',
     'arrived_load':'Прибув на завантаження',
     'departed_load':'Завершив завантаження',
     'arrived_unload':'Прибув на розвантаження',
@@ -10,7 +11,7 @@ LABELS={
 }
 
 
-def notify_staff(trip,driver,kind,location=''):
+def notify_staff(trip,driver,kind,location='',handover=None):
     if kind not in LABELS: raise ValueError('Невідома подія рейсу')
     location=(location or '')[:250]
     users=User.objects.filter(is_active=True,role__in=['admin','moderator'])
@@ -20,4 +21,6 @@ def notify_staff(trip,driver,kind,location=''):
     ])
     details=f'{driver.full_name} · рейс №{trip.pk} · {trip.vehicle.plate}: {LABELS[kind].lower()}'
     if location: details+=f' · {location}'
-    enqueue_staff('staff_trip_event',trip,details)
+    if handover:
+        details+=f' · Передав авто {handover.previous_driver.full_name} · Одометр {handover.odometer_km} км'
+    enqueue_staff('staff_handover' if handover else 'staff_trip_event',trip,details)

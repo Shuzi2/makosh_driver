@@ -41,7 +41,11 @@ def live_row(trip):
         return numeric(value) if value not in (None,'') else None
     metrics=trip.report_finances
     note=[]
-    if isinstance(trip, MonthPart):
+    if getattr(trip, 'sequence', None):
+        note.append('Ділянка водія завершена' if trip.closed_at else 'Ділянка водія триває')
+        if trip.part_fuel_litres is not None:
+            note.append('Пальне розподілено за пробігом')
+    elif isinstance(trip, MonthPart):
         note.append(f'Частина {trip.part_number} із 2')
         if trip.report_kilometers is None: note.append('Потрібен одометр')
         elif metrics['report_fuel_litres'] is not None and not {'fuel_rate', 'fuel_litres'}.intersection(trip.report_manual):
@@ -99,7 +103,7 @@ def export_driver(request,pk=None,label=None):
     period=PeriodForm(request.GET or None)
     if period.is_bound and not period.is_valid(): return HttpResponse('Некоректний період.',status=400)
     context=report_context(driver=driver,label=label,period=period,query=request.GET.get('q','').strip()[:150])
-    content=workbook_bytes([live_row(trip) for trip in context['trips']],[archive_row(row) for row in context['historical']],context['name'])
+    content=workbook_bytes([live_row(trip) for trip in context['closed_trips']],[archive_row(row) for row in context['historical']],context['name'])
     response=HttpResponse(content,content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     response['Content-Disposition']=f'attachment; filename="driver-report-{pk or "archive"}.xlsx"'
     response['Cache-Control']='private, no-store'

@@ -3,6 +3,7 @@ from django.core.exceptions import PermissionDenied
 from django.http import JsonResponse
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_GET, require_POST
 from .models import DriverAssignmentNotification, DriverServiceNotification, Trip
 
@@ -10,6 +11,35 @@ def notify_assignment(trip):
     DriverAssignmentNotification.objects.create(recipient_id=trip.driver_id,trip=trip)
     from .push import enqueue
     enqueue(trip.driver_id,'assignment',trip)
+
+
+def handover_plan_message(trip, recipient_id, replacement=None):
+    plan = trip.planned_substitution
+    if not plan or trip.status not in [*Trip.ACTIVE, 'queued']:
+        return ''
+    if recipient_id == trip.driver_id:
+        if replacement is None:
+            from .models import User
+            replacement = User.objects.filter(pk=plan['driver'], role='driver', is_active=True).first()
+        if replacement is None:
+            return ''
+        action = f'Ви передаєте авто водієві {replacement.full_name}.'
+    elif recipient_id == plan['driver']:
+        action = f'Ви приймаєте авто у водія {trip.driver.full_name}.'
+    else:
+        return ''
+    location = plan['location'] or 'Місце ще не вказано'
+    planned_at = parse_datetime(plan['effective_at'] or '')
+    when = f' · {timezone.localtime(planned_at):%d.%m.%Y о %H:%M}' if planned_at else ''
+    return f'{action} {location}{when} · {trip.vehicle.plate}'[:500]
+
+
+def notify_handover_plan(trip, replacement):
+    from .push import enqueue
+    for recipient_id in (trip.driver_id, replacement.pk):
+        message = handover_plan_message(trip, recipient_id, replacement)
+        if message:
+            enqueue(recipient_id, 'handover_plan', trip, message)
 
 def resolve_assignment(trip,driver_id=None):
     DriverAssignmentNotification.objects.filter(trip=trip,recipient_id=driver_id or trip.driver_id,resolved_at__isnull=True).update(resolved_at=timezone.now())

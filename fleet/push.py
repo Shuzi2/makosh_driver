@@ -106,7 +106,16 @@ def enqueue(user_id,kind,trip=None,message=''):
     subscriptions=PushSubscription.objects.filter(user_id=user_id,user__is_active=True,user__role='driver')
     PushDelivery.objects.bulk_create([PushDelivery(subscription=sub,recipient_id=user_id,kind=kind,trip=trip,message=message[:500]) for sub in subscriptions])
 
-STAFF_KINDS={'staff_ttn','staff_delay','staff_service','staff_trip_event','staff_maintenance'}
+STAFF_KINDS={'staff_ttn','staff_delay','staff_service','staff_trip_event','staff_maintenance','staff_handover'}
+
+
+def driver_can_receive(job):
+    if not job.recipient.is_active or job.recipient.role != 'driver':
+        return False
+    if job.kind == 'handover_plan':
+        from .driver_notifications import handover_plan_message
+        return bool(job.trip_id and job.message and handover_plan_message(job.trip, job.recipient_id) == job.message)
+    return not job.trip_id or job.trip.driver_id == job.recipient_id
 
 def staff_can_receive(user,kind):
     if not user.is_active: return False
@@ -143,7 +152,7 @@ def process_deliveries(limit=30):
             job.save(update_fields=['status','claimed_at','attempts'])
         sub=job.subscription
         staff_job=job.kind in STAFF_KINDS
-        authorized=staff_can_receive(job.recipient,job.kind) if staff_job else (job.recipient.is_active and job.recipient.role=='driver' and (not job.trip_id or job.trip.driver_id==job.recipient_id))
+        authorized=staff_can_receive(job.recipient,job.kind) if staff_job else driver_can_receive(job)
         if (job.created_at < timezone.now()-timedelta(hours=24) or sub.user_id!=job.recipient_id
             or not authorized or not valid_endpoint(sub.endpoint)):
             PushDelivery.objects.filter(pk=job.pk).update(status='discarded');continue
@@ -155,18 +164,25 @@ def process_deliveries(limit=30):
                 'staff_delay':('Затримка рейсу','Водій повідомив про затримку. Перегляньте рейс.'),
                 'staff_service':('Повідомлення від водія','Нове або оновлене звернення щодо сервісу.'),
                 'staff_maintenance':('Нагадування про ТО','Перевірте план обслуговування.'),
+                'handover_plan':('Заплановано підміну','Перегляньте місце пересадки в кабінеті.'),
+                'staff_handover':('Прийнято авто після підміни','Водій підтвердив прийняття авто.'),
                 'staff_trip_event':('Подія рейсу','Водій оновив етап рейсу.')}
         title,body=labels.get(job.kind,('Повідомлення','Відкрийте кабінет водія.'))
-        if job.kind in ('staff_trip_event','staff_maintenance','staff_ttn','staff_delay','staff_service','trip_change') and job.message: body=job.message
+        if (staff_job or job.kind in ('trip_change','handover_plan')) and job.message: body=job.message
         if job.kind=='staff_ttn' and job.trip_id: title=f'Нова ТТН · рейс №{job.trip_id}'
         if job.kind=='staff_delay' and job.trip_id: title=f'Затримка · рейс №{job.trip_id}'
         if job.kind=='trip_change' and job.message and job.trip_id: title=f'Зміни в рейсі №{job.trip_id}'
         if job.kind == 'assignment' and job.trip_id:
             title=f'Новий рейс №{job.trip_id}'
+        if job.kind in ('handover_plan','staff_handover') and job.trip_id:
+            title+=f' · рейс №{job.trip_id}'
         if job.kind=='staff_maintenance': target=reverse('maintenance')
+        elif job.kind=='handover_plan':
+            target = (reverse('trip_detail', args=[job.trip_id]) if job.trip.driver_id == job.recipient_id
+                      else reverse('driver_trips')) + f'#handover-{job.trip_id}'
         elif job.kind=='trip_change' and job.message and job.trip_id: target=reverse('trip_detail',args=[job.trip_id])
         elif job.kind=='staff_service': target=reverse('manager_messages')+(f'?status=all#service-{job.service_request_id}' if job.service_request_id else '')
-        elif job.kind in ('staff_ttn','staff_delay','staff_trip_event') and job.trip_id: target=reverse('trip_detail',args=[job.trip_id])+('#documents' if job.kind=='staff_ttn' else '#trip-history')
+        elif job.kind in ('staff_ttn','staff_delay','staff_trip_event','staff_handover') and job.trip_id: target=reverse('trip_detail',args=[job.trip_id])+('#documents' if job.kind=='staff_ttn' else '#trip-history')
         else: target=reverse('driver_service') if job.kind=='service' else reverse('driver_trips')+(f'#trip-{job.trip_id}' if job.trip_id else '')
         try:
             webpush(subscription_info={'endpoint':sub.endpoint,'keys':{'p256dh':sub.p256dh,'auth':sub.auth}},

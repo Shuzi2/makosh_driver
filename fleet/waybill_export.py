@@ -35,7 +35,11 @@ def export_waybills(trips):
             if isinstance(value,date): value=value.isoformat()
             values.append(value)
         day = info.get('month_part') and trip.part_date
-        main.append([trip.pk,day.strftime('%d.%m.%Y') if day else timezone.localtime(trip.completed_at).strftime('%d.%m.%Y %H:%M') if trip.completed_at else '',*values])
+        if getattr(trip, 'sequence', None):
+            completed = timezone.localtime(trip.closed_at).strftime('%d.%m.%Y %H:%M') if trip.closed_at else ''
+        else:
+            completed = day.strftime('%d.%m.%Y') if day else timezone.localtime(trip.completed_at).strftime('%d.%m.%Y %H:%M') if trip.completed_at else ''
+        main.append([trip.pk, completed, *values])
         for index,leg in enumerate(info['legs'],1):
             legs.append([trip.pk,data['number'],index,leg.get('origin'),leg.get('destination'),leg.get('distance'),leg.get('label'),leg.get('unloaded_tons')])
     output=BytesIO()

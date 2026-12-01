@@ -15,7 +15,7 @@ from django.urls import reverse
 from django.contrib import messages
 from django.utils import timezone
 from .models import DriverReportHistory,Trip,TripEconomics,DriverEconomicsDefaults,User
-from .month_split import MonthPart, accounting_rows
+from .month_split import DriverPart, MonthPart, accounting_rows, with_accounting_transfers
 
 def report_kilometers(trip,inputs):
     manual=((inputs.report_overrides or {}).get('manual_v2',{}) if inputs else {})
@@ -174,10 +174,10 @@ def month_revision(row, record=None):
 
 
 def report_part(trip, part):
-    rows = accounting_rows(trip)
-    if len(rows) != 2 or part not in (1, 2):
-        raise Http404
-    return rows[part - 1]
+    for row in accounting_rows(trip):
+        if isinstance(row, MonthPart) and row.part_number == part:
+            return row
+    raise Http404
 
 def archive_effective(row):
     """Preserve the imported snapshot and recalculate only affected or missing values."""
@@ -367,8 +367,10 @@ def overview(request):
     guard(request)
     users=User.objects.filter(role='driver').order_by('full_name')
     period=PeriodForm(request.GET or None)
-    trip_query=Trip.objects.filter(status='completed').select_related('economics').prefetch_related('expenses','stops')
-    completed=[row for trip in trip_query for row in accounting_rows(trip) if in_report_period(row,'live',period)]
+    trip_query=Trip.objects.filter(Q(status='completed') | Q(transfers__odometer_km__isnull=False, status__in=Trip.ACTIVE)).distinct()
+    trip_query=with_accounting_transfers(trip_query.select_related('economics','driver','vehicle').prefetch_related('expenses','stops'))
+    completed=[row for trip in trip_query for row in accounting_rows(trip)
+               if (not isinstance(row, DriverPart) or row.closed_at) and in_report_period(row,'live',period)]
     live_driver={}
     for item in completed: live_driver.setdefault(item.driver_id,[]).append(item)
     rows=[{'driver':user,'live':len({row.pk for row in live_driver.get(user.pk,[])}), 'totals':period_totals([],live_driver.get(user.pk,[]))['live'], 'metrics':report_insights([],live_driver.get(user.pk,[]))['live']} for user in users]
@@ -417,9 +419,17 @@ class PeriodForm(forms.Form):
 
 def report_context(driver=None,label=None,period=None,query=''):
     historical=DriverReportHistory.objects.filter(driver=driver) if driver else DriverReportHistory.objects.filter(driver__isnull=True,driver_label=label)
-    trips=Trip.objects.filter(status='completed',driver=driver).select_related('vehicle','driver','economics').prefetch_related('expenses','stops').order_by('-completed_at','-pk') if driver else Trip.objects.none()
+    trips=Trip.objects.none()
+    if driver:
+        trips=Trip.objects.filter(
+            Q(status='completed', driver=driver) |
+            (Q(status__in=[*Trip.ACTIVE, 'completed'], transfers__odometer_km__isnull=False) &
+             (Q(driver=driver) | Q(transfers__previous_driver=driver) | Q(transfers__next_driver=driver)))
+        ).distinct()
+        trips=with_accounting_transfers(trips.select_related('vehicle','driver','economics').prefetch_related('expenses','stops'))
     historical=[row for row in historical if in_report_period(row,'archive',period)]
-    trips=[row for trip in trips for row in accounting_rows(trip) if in_report_period(row,'live',period)]
+    trips=[row for trip in trips for row in accounting_rows(trip)
+           if row.driver_id == driver.pk and in_report_period(row,'live',period)]
     defaults=DriverEconomicsDefaults.objects.filter(pk=1).first() or DriverEconomicsDefaults()
     for row in historical:
         row.display=(row.display_values or row.source_values) | row.report_corrections
@@ -488,6 +498,8 @@ def report_context(driver=None,label=None,period=None,query=''):
             'unloading':trip.report_manual.get('unloading',unloading),
             'route':trip.report_manual.get('route',route),
         }
+        if isinstance(trip, DriverPart):
+            trip.report_fields['route'] = trip.report_manual.get('route', f'{trip.start_location} → {trip.end_location}')
         import copy
         base_economics=copy.copy(trip.report_economics) if trip.report_economics else None
         if base_economics:
@@ -521,8 +533,14 @@ def report_context(driver=None,label=None,period=None,query=''):
         historical=[row for row in historical if (str(row.source_number).lstrip('№# ')==number_query.group(1) if number_query else matches(row.source_number,row.display.get('date'),row.display.get('empty_route'),row.display.get('loading'),row.display.get('unloading'),row.display.get('route')))]
         trips=[trip for trip in trips if (str(trip.report_fields['report_number']).lstrip('№# ')==number_query.group(1) or str(trip.pk)==number_query.group(1) if number_query else matches(trip.report_fields['report_number'],trip.pk,trip.report_fields['date'],trip.report_fields['empty_route'],trip.report_fields['loading'],trip.report_fields['unloading'],trip.report_fields['route'],trip.report_tractor_plate))]
     trips.sort(key=lambda trip: (report_date(trip, 'live') or date.min, trip.pk), reverse=True)
-    insights=report_insights(historical,trips)
-    return {'driver':driver,'name':driver.full_name if driver else label,'historical':historical,'trips':trips,'history_count':len(historical),'trip_count':len(trips),'history_sums':history_totals(historical),'live_finance':live_financial_totals(trips),'period_totals':period_totals(historical,trips),'insight_groups':[('Архів таблиці',insights['historical']),('Рейси сайту',insights['live'])],'period':period,'query':query}
+    closed_trips = [row for row in trips if not isinstance(row, DriverPart) or row.closed_at]
+    insights=report_insights(historical,closed_trips)
+    return {'driver':driver,'name':driver.full_name if driver else label,'historical':historical,'trips':trips,
+            'closed_trips':closed_trips,'history_count':len(historical),'trip_count':len(closed_trips),
+            'history_sums':history_totals(historical),'live_finance':live_financial_totals(closed_trips),
+            'period_totals':period_totals(historical,closed_trips),
+            'insight_groups':[('Архів таблиці',insights['historical']),('Рейси сайту',insights['live'])],
+            'period':period,'query':query}
 
 @login_required
 def detail(request,pk):
@@ -613,7 +631,8 @@ def edit_fuel_rate(request,pk,part=None):
     form.fields['revision']=forms.CharField(required=False)
     if not form.is_valid(): return JsonResponse({'error':'Перевірте введене значення.'},status=400)
     with transaction.atomic():
-        trip=get_object_or_404(Trip.objects.select_for_update(),pk=pk,status='completed')
+        statuses = [*Trip.ACTIVE, 'completed'] if part is not None else ['completed']
+        trip=get_object_or_404(Trip.objects.select_for_update(),pk=pk,status__in=statuses)
         if part is not None:
             row = report_part(trip, part)
             if form.cleaned_data['revision'] != month_revision(row):
@@ -675,7 +694,8 @@ def snapshot_completion_rates(trip):
 @require_POST
 def preview_economics(request,pk,part=None):
     guard(request)
-    trip=get_object_or_404(Trip.objects.select_related('vehicle').prefetch_related('expenses'),pk=pk,status='completed')
+    statuses = [*Trip.ACTIVE, 'completed'] if part is not None else ['completed']
+    trip=get_object_or_404(Trip.objects.select_related('vehicle').prefetch_related('expenses'),pk=pk,status__in=statuses)
     form=EconomicsForm(request.POST, prefix=economics_prefix(trip.pk, part))
     if not form.is_valid():
         return JsonResponse({'error':'Перевірте введені числа; попередній розрахунок недоступний.'},status=400)
@@ -718,7 +738,8 @@ def edit_defaults(request):
 def edit_economics(request,pk,part=None):
     guard(request)
     with transaction.atomic():
-        trip=get_object_or_404(Trip.objects.select_for_update(),pk=pk,status='completed')
+        statuses = [*Trip.ACTIVE, 'completed'] if part is not None else ['completed']
+        trip=get_object_or_404(Trip.objects.select_for_update(),pk=pk,status__in=statuses)
         if part is not None:
             row = report_part(trip, part)
             record = month_economics(row)
@@ -741,7 +762,7 @@ def edit_economics(request,pk,part=None):
                     trip.save(update_fields=['month_split'])
                     from .views import event
                     event(request.user, 'Оновлено економіку частини рейсу', trip, row.part_label)
-                    return redirect('driver_report_detail', pk=trip.driver_id)
+                    return redirect('driver_report_detail', pk=row.driver_id)
             return render(request, 'fleet/driver_economics_form.html', {'trip':trip,'form':form})
         existing=TripEconomics.objects.filter(trip=trip).first()
         prior={name:getattr(existing,name,None) for name in EconomicsForm.Meta.fields}

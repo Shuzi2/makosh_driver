@@ -336,6 +336,7 @@ class Trip(models.Model):
     acceptance_odometer_km = models.PositiveIntegerField('Показник спідометра при прийнятті, км',null=True,blank=True,validators=[MaxValueValidator(9999999)])
     waybill_overrides = models.JSONField(default=dict,blank=True,editable=False)
     month_split = models.JSONField(default=dict, blank=True, editable=False)
+    planned_substitution = models.JSONField(default=dict, blank=True, editable=False)
     completed_at = models.DateTimeField(null=True, blank=True)
     cancelled_at = models.DateTimeField(null=True,blank=True)
     cancelled_by = models.ForeignKey(settings.AUTH_USER_MODEL,null=True,blank=True,on_delete=models.PROTECT,related_name='cancelled_trips')
@@ -732,6 +733,7 @@ class DriverRequest(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 class TripTransfer(models.Model):
+    odometer_km = models.PositiveIntegerField(null=True, blank=True, validators=[MaxValueValidator(9999999)])
     kind = models.CharField(max_length=16,choices=[('transfer','Передача рейсу'),('substitution','Підміна водія')],default='transfer')
     trip = models.ForeignKey(Trip,on_delete=models.PROTECT,related_name='transfers')
     previous_driver = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name='transferred_trips_from')

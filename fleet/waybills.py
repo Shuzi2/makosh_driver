@@ -12,7 +12,7 @@ from django.http import Http404, QueryDict
 from django.urls import reverse
 from urllib.parse import urlencode
 from .models import Trip, TripStop
-from .month_split import MonthPart, accounting_rows
+from .month_split import DriverPart, MonthPart, accounting_rows, with_accounting_transfers
 
 class WaybillFilterForm(forms.Form):
     q=forms.CharField(label='Пошук',required=False,max_length=150,widget=forms.TextInput(attrs={'placeholder':'№ рейсу або причіп'}))
@@ -26,6 +26,11 @@ class WaybillFilterForm(forms.Form):
     def __init__(self,*args,base=None,**kwargs):
         super().__init__(*args,**kwargs)
         self.fields['driver'].choices=[('','Усі водії')]+[(v,v) for v in base.order_by('filter_driver').values_list('filter_driver',flat=True).distinct() if v]
+        previous_drivers = base.filter(transfers__odometer_km__isnull=False).values_list(
+            'transfers__previous_driver__full_name', flat=True,
+        ).distinct()
+        self.fields['driver'].choices = [('', 'Усі водії'), *sorted(set(self.fields['driver'].choices[1:]) |
+            {(name, name) for name in previous_drivers if name})]
         self.fields['vehicle'].choices=[('','Усі тягачі')]+[(v,v) for v in base.order_by('filter_vehicle').values_list('filter_vehicle',flat=True).distinct() if v]
 
     def clean(self):
@@ -37,7 +42,8 @@ class WaybillFilterForm(forms.Form):
 @login_required
 def waybill_list(request):
     if not request.user.manages_fleet: raise PermissionDenied
-    base=Trip.objects.filter(status='completed').annotate(filter_driver=Coalesce('completed_driver_name','driver__full_name'),filter_vehicle=Coalesce('completed_tractor_plate','vehicle__plate'),filter_trailer=Coalesce('completed_trailer_plate','vehicle__trailer_plate'))
+    handovers = Q(transfers__odometer_km__isnull=False)
+    base=Trip.objects.filter(Q(status='completed') | (Q(status__in=Trip.ACTIVE) & handovers)).distinct().annotate(filter_driver=Coalesce('completed_driver_name','driver__full_name'),filter_vehicle=Coalesce('completed_tractor_plate','vehicle__plate'),filter_trailer=Coalesce('completed_trailer_plate','vehicle__trailer_plate'))
     form=WaybillFilterForm(request.GET or None,base=base)
     trips=base.select_related('vehicle','driver')
     if request.GET and not form.is_valid(): trips=trips.none()
@@ -48,9 +54,10 @@ def waybill_list(request):
             criteria=Q(filter_trailer__icontains=term)|Q(waybill_overrides__fields__number__icontains=term)
             if number.isdigit() and len(number)<19: criteria|=Q(pk=int(number))
             trips=trips.filter(criteria)
-        for field in ('driver','vehicle'):
-            if data[field]: trips=trips.filter(**{f'filter_{field}':data[field]})
-        if data['start']: trips=trips.filter(completed_at__date__gte=data['start'])
+        if data['vehicle']: trips=trips.filter(filter_vehicle=data['vehicle'])
+        if data['driver']:
+            trips=trips.filter(Q(filter_driver=data['driver']) |
+                               (handovers & Q(transfers__previous_driver__full_name=data['driver'])))
         for field,kind,legacy in [('loading','load','origin'),('unloading','unload','destination')]:
             if data[field]:
                 matching=TripStop.objects.filter(trip_id=OuterRef('pk'),kind=kind,address__icontains=data[field]).exclude(state='cancelled')
@@ -58,10 +65,15 @@ def waybill_list(request):
     from django.utils import timezone
     period = form.cleaned_data if form.is_bound and form.is_valid() else {}
     rows = []
-    for trip in trips.order_by('-completed_at','-pk').prefetch_related('stops'):
+    trips = with_accounting_transfers(trips.order_by('-completed_at','-pk').prefetch_related('stops'))
+    for trip in trips:
         for row in reversed(accounting_rows(trip)):
             day = row.part_date if isinstance(row, MonthPart) else (
                 timezone.localtime(row.completed_at).date() if row.completed_at else None)
+            if isinstance(row, DriverPart):
+                day = timezone.localdate(row.closed_at) if row.closed_at else None
+            if period.get('driver') and row.report_driver_name != period['driver']:
+                continue
             start, end = period.get('start'), period.get('end')
             if (start and (day is None or day < start)) or (end and (day is None or day > end)):
                 continue
@@ -112,9 +124,19 @@ def waybill_data(trip, use_overrides=True):
                 'odometer_start': trip.odometer_start, 'odometer_end': trip.odometer_end}
         if 'fuel_actual' not in saved.get('fields', {}):
             data['fuel_actual'] = None
+        if isinstance(trip, DriverPart):
+            leg = {'origin': trip.start_location, 'destination': trip.end_location,
+                   'label': 'Ділянка водія', 'distance': trip.distance_km}
+            if trip.closed_at and trip.closed_at == original.completed_at and base['legs']:
+                leg['unloaded_tons'] = base['legs'][-1]['unloaded_tons']
+            legs = saved.get('legs', [leg])
+            for name in ('driver_name', 'driver_received', 'driver_returned'):
+                data[name] = saved.get('fields', {}).get(name, trip.report_driver_name)
+            if 'fuel_actual' not in saved.get('fields', {}):
+                data['fuel_actual'] = trip.part_fuel_litres
         return {'trip': trip, 'data': data, 'legs': legs,
                 'empty_rows': range(max(0, 16 - len(legs))), 'month_part': trip.part_number,
-                'missing_boundary': trip.distance_km is None}
+                'missing_boundary': trip.distance_km is None and not isinstance(trip, DriverPart)}
     stops=list(trip.stops.exclude(state='cancelled').order_by('position','pk')) if trip.route_enabled else []
     points=[{'address':s.full_address,'kind':s.kind,'actual_tons':s.actual_tons} for s in stops] or [{'address':trip.origin,'kind':'load','actual_tons':None},{'address':trip.destination,'kind':'unload','actual_tons':trip.actual_tons}]
     legs=[{'origin':trip.acceptance_location or 'Не вказано','destination':points[0]['address'],'label':'Без вантажу','distance':trip.empty_distance_km}]
@@ -140,7 +162,7 @@ def waybill_data(trip, use_overrides=True):
 @login_required
 def waybill_detail(request,pk):
     if not request.user.manages_fleet: raise PermissionDenied
-    trip=get_object_or_404(Trip.objects.select_related('vehicle','driver'),pk=pk,status='completed')
+    trip=get_object_or_404(Trip.objects.select_related('vehicle','driver'),pk=pk,status__in=[*Trip.ACTIVE, 'completed'])
     query=clean_return_query(request.GET.get('return_query',''))
     return render(request,'fleet/waybill_detail.html',{**waybill_data(select_waybill(trip, request.GET.get('part'))),'return_query':query})
 
@@ -148,10 +170,13 @@ def waybill_detail(request,pk):
 def select_waybill(trip, part):
     rows = accounting_rows(trip)
     if part is None:
+        if trip.status != 'completed' and not isinstance(rows[0], DriverPart):
+            raise Http404
         return rows[0]
-    if len(rows) != 2 or part not in ('1', '2'):
-        raise Http404
-    return rows[int(part) - 1]
+    for row in rows:
+        if isinstance(row, MonthPart) and str(row.part_number) == part:
+            return row
+    raise Http404
 
 class WaybillForm(forms.Form):
     revision=forms.DateTimeField(widget=forms.HiddenInput)
@@ -196,7 +221,7 @@ def waybill_edit(request,pk):
     if not request.user.manages_fleet: raise PermissionDenied
     query=clean_return_query(request.POST.get('return_query',request.GET.get('return_query','')))
     with transaction.atomic():
-        trip=get_object_or_404(Trip.objects.select_for_update(),pk=pk,status='completed')
+        trip=get_object_or_404(Trip.objects.select_for_update(),pk=pk,status__in=[*Trip.ACTIVE, 'completed'])
         selected = select_waybill(trip, request.GET.get('part'))
         part = selected.part_number if isinstance(selected, MonthPart) else None
         part_key = str(part)

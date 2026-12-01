@@ -29,6 +29,10 @@ class DriverFinishForm(forms.Form):
         if self.legacy_fuel is not None: self.fields['fuel_rate'].required=False
         self.saved_empty_distance=trip.empty_distance_km if trip else None
         self.trip = trip
+        self.last_handover_odometer = (trip.transfers.filter(odometer_km__isnull=False)
+                                      .values_list('odometer_km', flat=True).first()) if trip else None
+        if self.last_handover_odometer is not None:
+            self.fields['loaded_distance_km'].help_text = 'Вкажіть пробіг з вантажем за весь рейс. Пробіг водіїв поділиться за одометром підміни.'
         boundary = boundary_date(trip) if trip else None
         if boundary:
             self.fields['month_odometer'] = forms.IntegerField(
@@ -55,6 +59,9 @@ class DriverFinishForm(forms.Form):
             total=empty+loaded
             if not 1<=total<=20000: raise forms.ValidationError('Загальний пробіг має бути від 1 до 20 000 км.')
             data['distance_km']=total
+            if (self.last_handover_odometer is not None and self.trip.acceptance_odometer_km is not None
+                    and self.trip.acceptance_odometer_km + total < self.last_handover_odometer):
+                self.add_error('loaded_distance_km', 'Кінцевий одометр за цим пробігом менший за показник під час підміни.')
             reading = data.get('month_odometer')
             if reading is not None and not valid_odometer(self.trip, reading, total):
                 self.add_error('month_odometer', 'Вкажіть показник між початковим і кінцевим одометром рейсу.')

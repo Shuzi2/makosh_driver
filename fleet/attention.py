@@ -29,7 +29,11 @@ def with_route_months(queryset):
     stops = TripStop.objects.filter(trip_id=OuterRef('pk')).exclude(state='cancelled')
     first_load = stops.filter(kind='load').order_by('position', 'pk')
     last_unload = stops.filter(kind='unload').order_by('-position', '-pk')
-    return queryset.alias(
+    return queryset.annotate(
+        has_accounting_transfer=Exists(TripTransfer.objects.filter(
+            trip_id=OuterRef('pk'), kind='substitution', odometer_km__isnull=False,
+        )),
+    ).alias(
         load_month=TruncMonth(Subquery(first_load.values('completed_at')[:1])),
         unload_month=TruncMonth(Subquery(last_unload.values('completed_at')[:1])),
     )
@@ -41,14 +45,18 @@ def route_months_differ():
 
 
 def report_condition(queryset, regular):
-    candidates = with_route_months(queryset).filter(route_months_differ()).select_related(
+    from .month_split import with_accounting_transfers
+
+    candidates = with_route_months(queryset).filter(
+        route_months_differ() | Q(status='completed', has_accounting_transfer=True),
+    ).select_related(
         'vehicle', 'economics',
     ).prefetch_related('stops')
     defaults = DriverEconomicsDefaults.objects.filter(pk=1).first() or DriverEconomicsDefaults()
     split_ids, missing_ids = [], []
-    for trip in candidates:
+    for trip in with_accounting_transfers(candidates):
         rows = accounting_rows(trip)
-        if len(rows) == 2:
+        if len(rows) > 1:
             split_ids.append(trip.pk)
             if missing_split_fields(rows, defaults):
                 missing_ids.append(trip.pk)
@@ -58,19 +66,24 @@ def report_condition(queryset, regular):
 def issue_snapshot(queryset=None):
     """Return current issues; skips belong to an occurrence, not to a whole trip."""
     import hashlib
-    from django.db.models import Prefetch
+    from django.db.models import Prefetch, prefetch_related_objects
     from .routes import route_document_status
     from .models import AttentionSkip
     queryset = queryset if queryset is not None else Trip.objects.all()
     # The snapshot already checks every candidate against the actual report rows.
-    rules = reduce(or_, conditions().values()) | route_months_differ()
+    rules = reduce(or_, conditions().values()) | route_months_differ() | Q(status='completed', has_accounting_transfer=True)
     base = with_route_months(annotated(queryset)).filter(rules).select_related('vehicle','driver','economics').prefetch_related('stops',Prefetch('documents',queryset=Document.objects.only('trip_id','stop_id','kind','ttn_number'),to_attr='attention_documents')).annotate(
         latest_transfer=Subquery(TripTransfer.objects.filter(trip_id=OuterRef('pk')).order_by('-pk').values('pk')[:1]),
     )
     skips = {(s.trip_id,s.category,s.episode):s for s in AttentionSkip.objects.select_related('skipped_by')}
     issues=[]
     defaults=DriverEconomicsDefaults.objects.filter(pk=1).first() or DriverEconomicsDefaults()
-    for trip in base:
+    trips = list(base)
+    handovers = [trip for trip in trips if trip.status == 'completed' and trip.has_accounting_transfer]
+    if handovers:
+        from .month_split import accounting_transfer_prefetch
+        prefetch_related_objects(handovers, accounting_transfer_prefetch())
+    for trip in trips:
         points=route_document_status(trip,list(trip.stops.all()),documents=[(d.stop_id,d.kind,d.ttn_number) for d in trip.attention_documents]) if trip.route_enabled else []
         document_checks=[{'stop':p,'complete':p.ttn_complete,'missing_numbers':p.missing_ttn_numbers,'label':p.get_kind_display(),'document_label':'ТТН' if p.kind=='load' else 'Підписана ТТН'} for p in points if p.state!='cancelled']
         keys=[]
@@ -79,8 +92,8 @@ def issue_snapshot(queryset=None):
         missing_report=[]
         if trip.status=='completed':
             from .driver_reports import economics_initial
-            rows = accounting_rows(trip)
-            if len(rows) == 2:
+            rows = accounting_rows(trip, include_transfers=trip.has_accounting_transfer)
+            if len(rows) > 1:
                 missing_report = missing_split_fields(rows, defaults)
             else:
                 try: values={field:getattr(trip.economics,field) for field,_ in REPORT_FIELDS}

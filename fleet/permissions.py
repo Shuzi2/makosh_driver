@@ -46,6 +46,7 @@ MODERATOR_ROUTES = {
 
 DRIVER_ROUTE_PERMISSIONS = {
     'month_boundary': 'change_stages',
+    'driver_handover_odometer': 'change_stages',
     'dashboard': 'view_trips', 'trip_list': 'view_trips', 'trip_detail': 'view_trips',
     'driver_updates': 'view_trips', 'driver_trips': 'view_trips', 'driver_queue_check': 'change_stages', 'driver_finish': 'view_trips', 'driver_settlement_search': 'change_stages',
     'trip_instruction': 'view_trips',

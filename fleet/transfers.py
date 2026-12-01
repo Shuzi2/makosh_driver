@@ -18,6 +18,8 @@ def transfer_trip(pk, driver_id, actor):
         if not driver.is_active or driver.role!='driver': raise ValidationError('Водій недоступний.')
         if trip.status not in Trip.ACTIVE+['queued']: raise ValidationError('Завершений або скасований рейс не можна передати.')
         if trip.driver_id==driver.pk: return trip,False,False
+        if trip.transfers.filter(odometer_km__isnull=False).exists():
+            raise ValidationError('У рейсі вже зафіксовано пробіг водіїв. Для наступної пересадки використайте «Підміна водія».')
         if trip.vehicle_id!=initial.vehicle_id: raise ValidationError('Авто рейсу вже змінилося. Повторіть передачу з актуальної сторінки.')
         current=Trip.objects.filter(driver=driver,status__in=Trip.ACTIVE).exclude(pk=pk).first()
         actual_target=current.vehicle_id if current else Vehicle.objects.filter(default_driver=driver).values_list('pk',flat=True).first() or trip.vehicle_id
@@ -48,7 +50,18 @@ def transfer_trip(pk, driver_id, actor):
         return trip,busy,True
 
 
-def substitute_driver(pk, driver_id, actor, expected_revision, effective_at=None, location='', note=''):
+def validate_handover_odometer(trip, odometer_km):
+    previous_reading = (trip.transfers.filter(odometer_km__isnull=False)
+                        .values_list('odometer_km', flat=True).first())
+    start = trip.acceptance_odometer_km
+    if previous_reading is None:
+        previous_reading = start
+    if (previous_reading is None or start is None
+            or not previous_reading <= odometer_km <= min(9999999, start + 20000)):
+        raise ValidationError('Перевірте початковий одометр. Показник підміни має бути не меншим за попередній і в межах пробігу рейсу.')
+
+
+def substitute_driver(pk, driver_id, actor, expected_revision, effective_at=None, location='', note='', odometer_km=None):
     """A handover changes the driver, retaining the vehicle, cargo and stage."""
     from .views import event
     with transaction.atomic():
@@ -68,14 +81,17 @@ def substitute_driver(pk, driver_id, actor, expected_revision, effective_at=None
         earliest=last.effective_time if last else trip.created_at
         if effective>now or effective<earliest:
             raise ValidationError('Час підміни має бути після створення рейсу й останньої передачі та не в майбутньому.')
+        if odometer_km is not None:
+            validate_handover_odometer(trip, odometer_km)
         previous=trip.driver
         from .driver_notifications import resolve_assignment
         resolve_assignment(trip,previous.pk)
         trip.driver=driver;trip.accepted_at=None;trip.accepted_by=None;trip.status_changed_at=now
-        trip.save(update_fields=['driver','accepted_at','accepted_by','status_changed_at','updated_at'])
+        trip.planned_substitution = {}
+        trip.save(update_fields=['driver','accepted_at','accepted_by','status_changed_at','planned_substitution','updated_at'])
         from .driver_notifications import notify_assignment
         notify_assignment(trip)
-        transfer=TripTransfer.objects.create(kind='substitution',trip=trip,previous_driver=previous,next_driver=driver,from_vehicle=vehicle,to_vehicle=vehicle,previous_status=trip.status,next_status=trip.status,moved_by=actor,moved_at=now,effective_at=effective,location=location,note=note)
+        transfer=TripTransfer.objects.create(kind='substitution',trip=trip,previous_driver=previous,next_driver=driver,from_vehicle=vehicle,to_vehicle=vehicle,previous_status=trip.status,next_status=trip.status,moved_by=actor,moved_at=now,effective_at=effective,location=location,note=note,odometer_km=odometer_km)
         detail=f'{previous.full_name} → {driver.full_name}. Тягач / причіп: {vehicle}. Етап: {trip.get_status_display()}. Підміна: {timezone.localtime(effective):%d.%m.%Y %H:%M}. Місце: {location or "не вказано"}. {note}'
         event(actor,'Підміна водія',trip,detail[:1500])
         return transfer

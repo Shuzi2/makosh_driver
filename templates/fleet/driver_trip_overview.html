@@ -5,6 +5,7 @@
 {% include 'fleet/driver_cancel_warning.html' %}
 <div class="driver-page-heading"><h1 class="driver-page-title">Мої рейси</h1></div>
 <p class="driver-connection" data-driver-connection role="status">Перевіряємо зв’язок…</p><p class="driver-live-note" data-driver-live-note role="status" hidden></p>
+{% include 'fleet/driver_incoming_handovers.html' %}
 <section class="driver-trips-group"><div class="driver-trips-group-head"><div><h2>Поточний рейс</h2><p>Ваше завдання зараз</p></div><span>{{ current_trips|length }}</span></div>
 {% for item in current_trips %}{% include 'fleet/driver_trip_overview_card.html' %}{% empty %}<p class="driver-trips-empty">Зараз активного рейсу немає.</p>{% endfor %}</section>
 <section class="driver-trips-group"><div class="driver-trips-group-head"><div><h2>Майбутні рейси</h2><p>Завдання, які чекають на вас</p></div><span>{{ upcoming_trips|length }}</span></div>

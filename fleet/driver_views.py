@@ -1,6 +1,8 @@
 """Two everyday screens for drivers, scoped to their own trips."""
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.contrib import messages
+from django.db import transaction
 from django.shortcuts import get_object_or_404, render, redirect
 from .forms import DocumentForm
 from .models import Trip
@@ -12,6 +14,50 @@ from django.views.decorators.http import require_GET, require_POST
 from django.db.models import Count, Max, Q
 from django.db.models import Case, When, DateTimeField
 from django.db.models.functions import Cast, Coalesce
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
+
+def incoming_handover_trips(user):
+    return Trip.objects.filter(status__in=[*Trip.ACTIVE, 'queued'], planned_substitution__driver=user.pk).exclude(driver=user)
+
+
+def incoming_handover_cards(user):
+    return [
+        {'trip': trip, 'location': trip.planned_substitution['location'],
+         'time': parse_datetime(trip.planned_substitution['effective_at'] or '')}
+        for trip in incoming_handover_trips(user).select_related('driver', 'vehicle').order_by('planned_date', 'pk')
+    ]
+
+
+@login_required
+@require_POST
+def driver_handover_odometer(request, pk):
+    if request.user.role != 'driver':
+        raise PermissionDenied
+    from .transfers import validate_handover_odometer
+    from .views import event
+
+    with transaction.atomic():
+        trip = get_object_or_404(Trip.objects.select_for_update(), pk=pk, driver=request.user, status__in=Trip.ACTIVE)
+        if not trip.is_accepted or not trip.planned_substitution or request.POST.get('revision') != trip.updated_at.isoformat():
+            messages.error(request, 'План підміни змінився або рейс ще не прийнято. Перевірте актуальні дані.')
+            return redirect('trip_detail', pk=pk)
+        try:
+            raw = request.POST.get('odometer_km', '').strip()
+            if not raw.isascii() or not raw.isdecimal() or len(raw) > 7:
+                raise ValidationError('Введіть цілий показник одометра, до 7 цифр.')
+            reading = int(raw)
+            validate_handover_odometer(trip, reading)
+        except ValidationError as exc:
+            messages.error(request, exc.messages[0])
+            return redirect('trip_detail', pk=pk)
+        trip.planned_substitution = {**trip.planned_substitution,
+            'reading': {'km': reading, 'driver': request.user.pk, 'recorded_at': timezone.now().isoformat()}}
+        trip.save(update_fields=['planned_substitution', 'updated_at'])
+        event(request.user, 'Водій вніс одометр підміни', trip, f'{reading} км')
+    messages.success(request, 'Одометр збережено. Диспетчер може підтвердити пересадку.')
+    return redirect('trip_detail', pk=pk)
 
 
 def driver_update_version(user):
@@ -20,7 +66,8 @@ def driver_update_version(user):
     documents=own.aggregate(count=Count('documents',filter=Q(documents__deleted_at__isnull=True)),latest=Max('documents__uploaded_at',filter=Q(documents__deleted_at__isnull=True)))
     # Queue availability may change when another driver frees the same vehicle.
     blockers=list(Trip.objects.filter(vehicle_id__in=own.filter(status='queued').values('vehicle_id'),status__in=Trip.ACTIVE+['queued']).order_by('pk').values_list('pk','updated_at','planned_date'))
-    return hashlib.sha256(json.dumps(['driver-finish-details-1',user.rest_started_at,user.rest_changed_at,trips,documents,blockers],default=str).encode()).hexdigest()
+    incoming=list(incoming_handover_trips(user).order_by('pk').values_list('pk','updated_at'))
+    return hashlib.sha256(json.dumps(['driver-finish-details-1',user.rest_started_at,user.rest_changed_at,trips,documents,blockers,incoming],default=str).encode()).hexdigest()
 
 
 @login_required
@@ -79,6 +126,7 @@ def driver_trips(request):
         'upcoming_trips':[document_trip_overview(trip) for trip in upcoming],
         'past_trips':[document_trip_overview(trip) for trip in page.object_list],
         'history_page':page,
+        'incoming_handovers':incoming_handover_cards(request.user),
     })
 
 
@@ -98,10 +146,17 @@ def driver_home(request, selected_trip=None):
         Cast('planned_date',DateTimeField()),
     )).order_by('-history_at','-id')
     trip = selected_trip or active or (queue[0] if queue else None)
+    handover = trip.planned_substitution if trip and trip.status in [*Trip.ACTIVE, 'queued'] else {}
+    replacement = None
+    if handover:
+        from .models import User
+        replacement = User.objects.filter(pk=handover['driver']).first()
     action,next_status=ACTIONS.get(trip.status,('','')) if trip else ('','')
     next_label=LABELS.get(next_status,'')
     label=status_label(trip) if trip else ''
     needs_acceptance=bool(trip and trip.requires_acceptance)
+    received_handover = (trip.transfers.filter(next_driver=request.user, odometer_km__isnull=False).first()
+                         if needs_acceptance else None)
     if needs_acceptance: action,next_status='Прийняти рейс','accepted'
     from .routes import route_context, fleet_ttn_summary
     route_data=route_context(trip)
@@ -136,6 +191,11 @@ def driver_home(request, selected_trip=None):
         'cards':[], 'vehicle_count':0, 'assignment_form':None, 'events':[],
         'can_write':True, 'documents_screen':False,
         'driver_ttn_summary':fleet_ttn_summary(trip) if trip else [],
+        'incoming_handovers':incoming_handover_cards(request.user),
+        'handover_plan':handover, 'handover_replacement':replacement,
+        'handover_time':parse_datetime(handover.get('effective_at') or ''),
+        'handover_revision':trip.updated_at.isoformat() if handover else '',
+        'received_handover':received_handover,
     })
 
 

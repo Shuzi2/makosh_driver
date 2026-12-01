@@ -1,5 +1,6 @@
 import base64
 import json
+from datetime import timedelta
 from unittest.mock import patch
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -35,6 +36,57 @@ class DriverPushTests(TestCase):
 
     def subscribe(self,payload=None):
         return self.client.post(reverse('driver_push_subscribe'),data=json.dumps(payload or self.subscription),content_type='application/json')
+
+    def test_handover_plan_reaches_both_drivers_and_acceptance_notifies_staff(self):
+        from fleet.models import PushDelivery, StaffTripNotification
+        from fleet.push import process_deliveries
+
+        for user, device in ((self.driver,'outgoing'),(self.other,'incoming'),(self.staff,'staff')):
+            self.client.force_login(user)
+            self.assertEqual(self.subscribe({**self.subscription,
+                             'endpoint':f'https://fcm.googleapis.com/fcm/send/{device}'}).status_code,200)
+        url=reverse('driver_substitution',args=[self.trip.pk])
+        plan={'driver':self.other.pk,'location':'Попередня стоянка','revision':self.trip.updated_at.isoformat()}
+        self.assertEqual(self.client.post(url,plan).status_code,302)
+        self.trip.refresh_from_db()
+        planned_time=timezone.localtime(timezone.now()+timedelta(days=1)).replace(second=0,microsecond=0)
+        plan.update(location='Вінниця',effective_at=planned_time.isoformat(),revision=self.trip.updated_at.isoformat())
+        self.assertEqual(self.client.post(url,plan).status_code,302)
+        with patch('fleet.push.webpush') as sender:
+            process_deliveries()
+        payloads={call.kwargs['subscription_info']['endpoint'].rsplit('/',1)[-1]:json.loads(call.kwargs['data'])
+                  for call in sender.call_args_list}
+        self.assertEqual(set(payloads),{'incoming','outgoing'})
+        self.assertEqual(PushDelivery.objects.filter(kind='handover_plan',status='discarded').count(),2)
+        self.assertIn(self.driver.full_name,payloads['incoming']['body'])
+        self.assertIn(self.other.full_name,payloads['outgoing']['body'])
+        for payload in payloads.values():
+            self.assertIn('Вінниця',payload['body'])
+            self.assertIn(planned_time.strftime('%d.%m.%Y о %H:%M'),payload['body'])
+            self.assertTrue(payload['url'].endswith(f'#handover-{self.trip.pk}'))
+
+        self.trip.refresh_from_db()
+        self.trip.status='road'
+        self.trip.accepted_at=timezone.now()
+        self.trip.accepted_by=self.driver
+        self.trip.acceptance_odometer_km=150000
+        self.trip.save()
+        self.client.force_login(self.driver)
+        self.client.post(reverse('driver_handover_odometer',args=[self.trip.pk]),
+                         {'odometer_km':150240,'revision':self.trip.updated_at.isoformat()})
+        self.trip.refresh_from_db()
+        self.client.force_login(self.staff)
+        self.assertEqual(self.client.post(url,{'driver':self.other.pk,'location':'Вінниця',
+                                               'revision':self.trip.updated_at.isoformat()}).status_code,302)
+        self.assertFalse(PushDelivery.objects.filter(kind='staff_handover').exists())
+        self.client.force_login(self.other)
+        for _ in range(2):
+            self.assertEqual(self.client.post(reverse('trip_accept',args=[self.trip.pk])).status_code,302)
+        delivery=PushDelivery.objects.get(kind='staff_handover',recipient=self.staff)
+        self.assertIn(self.other.full_name,delivery.message)
+        self.assertIn(self.driver.full_name,delivery.message)
+        self.assertIn('Вінниця',delivery.message)
+        self.assertEqual(StaffTripNotification.objects.filter(kind='handover_accepted',recipient=self.staff).count(),1)
 
     def test_subscribe_allows_fleet_staff_and_rejects_untrusted_endpoints(self):
         self.assertEqual(self.subscribe().status_code,200)
