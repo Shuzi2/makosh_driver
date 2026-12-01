@@ -48,9 +48,10 @@ class WaybillTests(TestCase):
         self.assertContains(report, f'№{pk}/2')
         import re
         html = report.content.decode()
+        self.assertLess(html.index(f'id="trip-{pk}-2"'), html.index(f'id="trip-{pk}-1"'))
         headers = html.split('<table class="driver-sheet">', 1)[1].split('</thead>', 1)[0]
         for part in (1, 2):
-            cells = html.split(f'id="trip-{pk}-{part}">', 1)[1].split('</tr>', 1)[0]
+            cells = html.split(f'id="trip-{pk}-{part}"', 1)[1].split('</tr>', 1)[0]
             self.assertNotIn('colspan', cells)
             self.assertEqual(len(re.findall(r'<td\b', cells)), len(re.findall(r'<th\b', headers)))
         self.assertEqual(report.context['period_totals']['live']['kilometers']['value'], 300)
@@ -76,6 +77,35 @@ class WaybillTests(TestCase):
             self.assertEqual(waybill.context['data']['distance_total'], distance)
             self.assertEqual(waybill.context['data']['number'], f'{pk}/{part}')
         self.assertEqual(Trip.objects.count(), 1)
+        full_report = self.client.get(detail)
+        row1, row2 = sorted(full_report.context['trips'], key=lambda row: row.part_number)
+        revision = row1.report_revision
+        inputs = {'inline': '1', f'trip-{pk}-1-revision': revision, f'trip-{pk}-1-price': '4100',
+                  f'trip-{pk}-1-fuel_price': '50', f'trip-{pk}-1-days': '2'}
+        self.assertEqual(self.client.post(row1.sheet_preview_url, inputs).status_code, 200)
+        self.assertEqual(self.client.post(row1.sheet_edit_url, inputs).status_code, 302)
+        self.assertEqual(self.client.post(row1.sheet_cell_url, {'field': 'date', 'value': '02.12.2026',
+                                                               'revision': revision}).status_code, 409)
+        row1 = next(row for row in self.client.get(detail).context['trips'] if row.part_number == 1)
+        changed = self.client.post(row1.sheet_cell_url, {'field': 'date', 'value': '02.12.2026',
+                                                        'revision': row1.report_revision})
+        self.assertEqual(changed.status_code, 200)
+        rows = self.client.get(detail).context['trips']
+        self.assertEqual([row.part_number for row in rows], [1, 2])
+        self.assertEqual(rows[0].report_finances['price'], Decimal('4100'))
+        self.assertEqual(rows[0].report_finances['fuel'], Decimal('2000'))
+        self.assertEqual(rows[1].report_finances['price'], Decimal('6000'))
+        self.assertEqual(rows[1].report_revision, row2.report_revision)
+        changed = self.client.post(rows[0].sheet_cell_url, {'field': 'total', 'value': '2300',
+                                                            'revision': rows[0].report_revision})
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(self.client.get(detail).context['period_totals']['live']['profit']['value'], Decimal('4600'))
+        export = self.client.get(reverse('driver_report_export', args=[self.driver.pk]))
+        with ZipFile(BytesIO(export.content)) as workbook:
+            sheet = workbook.read('xl/worksheets/sheet1.xml').decode()
+            self.assertLess(sheet.index(f'№{pk}/1'), sheet.index(f'№{pk}/2'))
+            self.assertIn('<c r="M2" s="2"><v>4100</v></c>', sheet)
+            self.assertIn('<c r="W2" s="2"><v>2300</v></c>', sheet)
         last.completed_at = loaded
         last.save(update_fields=['completed_at'])
         self.assertEqual(self.client.get(boundary).status_code, 404)

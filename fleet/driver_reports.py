@@ -1,4 +1,5 @@
 """Driver economics: imported historical snapshots and live trip calculations."""
+from datetime import date
 from decimal import Decimal
 from django import forms
 from django.http import JsonResponse, HttpResponse
@@ -9,14 +10,14 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Sum,Count,Q
 from django.shortcuts import get_object_or_404,render,redirect
+from django.http import Http404
+from django.urls import reverse
 from django.contrib import messages
 from django.utils import timezone
 from .models import DriverReportHistory,Trip,TripEconomics,DriverEconomicsDefaults,User
 from .month_split import MonthPart, accounting_rows
 
 def report_kilometers(trip,inputs):
-    if isinstance(trip, MonthPart):
-        return trip.distance_km
     manual=((inputs.report_overrides or {}).get('manual_v2',{}) if inputs else {})
     return Decimal(str(manual['kilometers'])) if 'kilometers' in manual else (Decimal(trip.distance_km) if trip.distance_km is not None else None)
 
@@ -28,9 +29,8 @@ def loading_arrival_date(trip):
 
 def report_date(row,kind):
     if isinstance(row, MonthPart):
-        return row.part_date
-    from datetime import date
-    from django.utils import timezone
+        value = month_manual(row).get('date')
+        return date.fromisoformat(value) if value else row.part_date
     if kind=='archive':
         value=(row.report_corrections or {}).get('date')
         fallback=row.trip_date
@@ -51,22 +51,15 @@ def in_report_period(row,kind,period):
     return (not start and not end) or (value is not None and (not start or value>=start) and (not end or value<=end))
 
 def finances(trip,inputs):
-    if isinstance(trip, MonthPart):
-        values = trip.part_amounts
-        price, expenses = values.get('price'), values.get('expenses')
-        profit = trip.part_profit
-        km = trip.distance_km
-        litres = trip.part_fuel_litres
-        rate = trip.trip.fuel_used_l / trip.trip.distance_km * 100 if litres is not None and km else None
-        return {'price': price, 'wage': values.get('wage'), 'total': expenses, 'profit': profit,
-                'cost_per_km': expenses / km if expenses is not None and km else None,
-                'profit_per_km': profit / km if profit is not None and km else None,
-                'margin': profit / price * 100 if profit is not None and price else None,
-                'fuel_rate': rate, 'report_fuel_litres': litres, 'other_uah': None, 'foreign': 0}
-    from .expense_totals import summarize
-    expenses=summarize(trip.expenses.all())
-    other_uah=expenses['nonfuel_uah']
-    foreign=expenses['missing_conversion']
+    monthly = isinstance(trip, MonthPart)
+    if monthly:
+        inputs = inputs or month_economics(trip)
+        other_uah, foreign = Decimal('0'), 0
+    else:
+        from .expense_totals import summarize
+        expenses=summarize(trip.expenses.all())
+        other_uah=expenses['nonfuel_uah']
+        foreign=expenses['missing_conversion']
     if inputs is None:
         km=Decimal(trip.distance_km) if trip.distance_km is not None else None
         return {'other_uah':other_uah,'foreign':foreign,'fuel_rate':trip.fuel_used_l/km*100 if trip.fuel_used_l is not None and km else None}
@@ -81,7 +74,12 @@ def finances(trip,inputs):
         return Decimal(str(manual[key])) if key in manual else value
     rate_override=manual.get('fuel_rate')
     rate_override=Decimal(str(rate_override)) if rate_override is not None else None
-    report_fuel=product(km,rate_override,Decimal('.01')) if rate_override is not None else corrected('fuel_litres',trip.fuel_used_l)
+    recorded_fuel = trip.part_fuel_litres if monthly else trip.fuel_used_l
+    if monthly and km != trip.distance_km:
+        parent = trip.trip
+        recorded_fuel = ((parent.fuel_used_l * km / parent.distance_km).quantize(Decimal('0.01'))
+                         if parent.fuel_used_l is not None and parent.distance_km and km is not None else None)
+    report_fuel=product(km,rate_override,Decimal('.01')) if rate_override is not None else corrected('fuel_litres',recorded_fuel)
     fuel=corrected('fuel',product(report_fuel,inputs.fuel_price))
     adblue=corrected('adblue',product(km,inputs.adblue_rate,inputs.adblue_price,Decimal('.01')))
     depreciation=corrected('depreciation',product(km,inputs.depreciation_per_km+inputs.credit_per_km) if inputs.depreciation_per_km is not None and inputs.credit_per_km is not None else None)
@@ -89,7 +87,7 @@ def finances(trip,inputs):
     parts=[fuel,adblue,depreciation,wage,inputs.extra_cost,other_uah]
     total=corrected('total',sum(parts,Decimal('0')) if not foreign and all(x is not None for x in parts) else None)
     profit=corrected('profit',inputs.price-total if inputs.price is not None and total is not None else None)
-    return {'fuel':fuel,'report_fuel_litres':report_fuel,'adblue':adblue,'depreciation':depreciation,'wage':wage,'other_uah':other_uah,'foreign':foreign,'total':total,'profit':profit,'cost_per_km':corrected('cost_per_km',total/km if total is not None and km else None),'profit_per_km':corrected('profit_per_km',profit/km if profit is not None and km else None),'margin':corrected('margin',profit/inputs.price*100 if profit is not None and inputs.price else None),'fuel_rate':rate_override if rate_override is not None else (report_fuel/km*100 if report_fuel is not None and km else None)}
+    return {'price':inputs.price,'fuel':fuel,'report_fuel_litres':report_fuel,'adblue':adblue,'depreciation':depreciation,'wage':wage,'other_uah':other_uah,'foreign':foreign,'total':total,'profit':profit,'cost_per_km':corrected('cost_per_km',total/km if total is not None and km else None),'profit_per_km':corrected('profit_per_km',profit/km if profit is not None and km else None),'margin':corrected('margin',profit/inputs.price*100 if profit is not None and inputs.price else None),'fuel_rate':rate_override if rate_override is not None else (report_fuel/km*100 if report_fuel is not None and km else None)}
 
 
 # The archive keys are intentionally kept separate from the live calculation keys.
@@ -132,6 +130,54 @@ for _key in ARCHIVE_EDIT_FIELDS:
 
 def guard(request):
     if not request.user.manages_fleet: raise PermissionDenied
+
+
+def economics_revision(record):
+    return record.updated_at.isoformat() if record else ''
+
+
+def economics_prefix(pk, part=None):
+    return f'trip-{pk}-{part}' if part is not None else f'trip-{pk}'
+
+
+def month_manual(row):
+    amounts = row.part_amounts
+    legacy = {field: str(amounts[key]) for field, key in (('wage', 'wage'), ('total', 'expenses'))
+              if amounts.get(key) is not None}
+    return {**legacy, **row.trip.month_split.get('report_cells', {}).get(str(row.part_number), {})}
+
+
+def month_economics(row, defaults=None):
+    try:
+        original = row.trip.economics
+    except TripEconomics.DoesNotExist:
+        original = TripEconomics(**{
+            name: value for name, value in economics_initial(row.trip, None, defaults).items()
+            if name in EconomicsForm.Meta.fields
+        })
+    rates = {name: getattr(original, name) for name in EconomicsForm.Meta.fields
+             if name not in ('price', 'days', 'extra_cost')}
+    stored = row.trip.month_split.get('report_inputs', {}).get(str(row.part_number), {})
+    values = {**rates, 'price': row.part_amounts.get('price'),
+              **{name: Decimal(value) if value is not None else None for name, value in stored.items()}}
+    return TripEconomics(**values, report_overrides={'manual_v2': month_manual(row)})
+
+
+def month_revision(row, record=None):
+    import hashlib
+    import json
+    record = record or month_economics(row)
+    values = [str(getattr(record, name)) for name in EconomicsForm.Meta.fields]
+    payload = [values, record.report_overrides, str(row.part_date), row.distance_km,
+               str(row.part_fuel_litres)]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def report_part(trip, part):
+    rows = accounting_rows(trip)
+    if len(rows) != 2 or part not in (1, 2):
+        raise Http404
+    return rows[part - 1]
 
 def archive_effective(row):
     """Preserve the imported snapshot and recalculate only affected or missing values."""
@@ -209,7 +255,7 @@ def live_financial_totals(trips):
     for trip in trips:
         if isinstance(trip, MonthPart):
             economics = None
-            price = trip.part_amounts.get('price')
+            price = month_economics(trip).price
         else:
             try: economics=trip.economics
             except TripEconomics.DoesNotExist: continue
@@ -254,8 +300,12 @@ def period_totals(history, trips):
     live = []
     for trip in trips:
         if isinstance(trip, MonthPart):
-            results = finances(trip, None)
-            live.append({'kilometers': trip.distance_km, 'revenue': results['price'],
+            inputs = month_economics(trip)
+            results = finances(trip, inputs)
+            live.append({'kilometers': report_kilometers(trip, inputs), 'revenue': results['price'],
+                         'days': inputs.days, 'extra_cost': inputs.extra_cost,
+                         'fuel_cost': results['fuel'], 'adblue_cost': results['adblue'],
+                         'depreciation_cost': results['depreciation'],
                          'wage': results['wage'], 'expenses': results['total'], 'profit': results['profit'],
                          'fuel_litres': results['report_fuel_litres']})
             continue
@@ -301,8 +351,9 @@ def report_insights(history, trips):
     live=[]
     for trip in trips:
         if isinstance(trip, MonthPart):
-            results = finances(trip, None)
-            live.append({'km': trip.distance_km, 'revenue': results['price'], 'profit': results['profit'],
+            inputs = month_economics(trip)
+            results = finances(trip, inputs)
+            live.append({'km': report_kilometers(trip, inputs), 'revenue': results['price'], 'profit': results['profit'],
                          'margin': results['margin'], 'litres': results['report_fuel_litres']})
             continue
         try: economics=trip.economics
@@ -401,20 +452,23 @@ def report_context(driver=None,label=None,period=None,query=''):
                               'original':(next((item.get('value') for item in (row.display_values or {}).get('extra_columns',[]) if item.get('column')=='AB'),None) if key=='fuel_litres' else row.source_raw[0] if key=='source_number' and row.source_raw else row.source_values.get(key)),
                               'current':value} for key,value in row.report_corrections.items()]
     for trip in trips:
-        if isinstance(trip, MonthPart):
-            trip.report_finances = finances(trip, None)
-            trip.report_fields = {'report_number': f'№{trip.part_label}', 'date': trip.part_date.strftime('%d.%m.%Y'),
-                                  'empty_route': '', 'loading': trip.origin, 'unloading': trip.destination,
-                                  'route': f'{trip.origin} → {trip.destination}'}
-            continue
-        try: trip.report_economics=trip.economics;trip.report_finances=finances(trip,trip.economics)
-        except TripEconomics.DoesNotExist:
-            trip.report_economics=None
-            preview=economics_initial(trip,None,defaults); preview.pop("revision",None)
-            trip.report_finances=finances(trip,TripEconomics(trip=trip,**preview))
+        monthly = isinstance(trip, MonthPart)
+        if monthly:
+            trip.report_economics = month_economics(trip, defaults)
+            trip.report_finances = finances(trip, trip.report_economics)
+        else:
+            try: trip.report_economics=trip.economics;trip.report_finances=finances(trip,trip.economics)
+            except TripEconomics.DoesNotExist:
+                trip.report_economics=None
+                preview=economics_initial(trip,None,defaults); preview.pop("revision",None)
+                trip.report_finances=finances(trip,TripEconomics(trip=trip,**preview))
+        args = [trip.pk, trip.part_number] if monthly else [trip.pk]
+        trip.sheet_cell_url = reverse('driver_report_fuel_rate', args=args)
+        trip.sheet_preview_url = reverse('driver_economics_preview', args=args)
+        trip.sheet_edit_url = reverse('driver_economics_edit', args=args)
         trip.result_cells=make_result_cells(trip.report_finances,"live")
         trip.report_fuel_manual=(trip.report_economics.report_overrides or {}).get('manual_v2',{}).get('fuel_rate','') if trip.report_economics else ''
-        trip.report_revision=trip.report_economics.updated_at.isoformat() if trip.report_economics else ''
+        trip.report_revision=month_revision(trip, trip.report_economics) if monthly else economics_revision(trip.report_economics)
         trip.report_kilometers=report_kilometers(trip,trip.report_economics)
         trip.report_km_manual=(trip.report_economics.report_overrides or {}).get('manual_v2',{}).get('kilometers','') if trip.report_economics else ''
         trip.report_manual=(trip.report_economics.report_overrides or {}).get('manual_v2',{}) if trip.report_economics else {}
@@ -427,9 +481,9 @@ def report_context(driver=None,label=None,period=None,query=''):
             route_points.insert(0,start)
         route=' → '.join(route_points)
         trip.report_fields={
-            'report_number':trip.report_manual.get('report_number',f'№{trip.pk}'),
+            'report_number':trip.report_manual.get('report_number', f'№{trip.part_label}' if monthly else f'№{trip.pk}'),
             'date':report_date(trip,'live').strftime('%d.%m.%Y') if report_date(trip,'live') else '',
-            'empty_route':trip.report_manual.get('empty_route',f'{trip.acceptance_location} → {trip.origin}' if trip.acceptance_location else ''),
+            'empty_route':trip.report_manual.get('empty_route',f'{trip.acceptance_location} → {trip.origin}' if trip.acceptance_location and (not monthly or trip.part_number == 1) else ''),
             'loading':trip.report_manual.get('loading',loading),
             'unloading':trip.report_manual.get('unloading',unloading),
             'route':trip.report_manual.get('route',route),
@@ -439,16 +493,22 @@ def report_context(driver=None,label=None,period=None,query=''):
         if base_economics:
             base_economics.report_overrides={key:value for key,value in (base_economics.report_overrides or {}).items() if key!='manual_v2'}
         base_finances=finances(trip,base_economics)
-        original_values=base_finances | {'kilometers':trip.distance_km,'fuel_litres':trip.fuel_used_l,'report_number':f'№{trip.pk}',
-            'date':loading_arrival_date(trip).strftime('%d.%m.%Y') if loading_arrival_date(trip) else '',
-            'empty_route':f'{trip.acceptance_location} → {trip.origin}' if trip.acceptance_location else '',
+        original_date = trip.part_date if monthly else loading_arrival_date(trip)
+        original_values=base_finances | {'kilometers':trip.distance_km,
+            'fuel_litres':trip.part_fuel_litres if monthly else trip.fuel_used_l,
+            'report_number':f'№{trip.part_label}' if monthly else f'№{trip.pk}',
+            'date':original_date.strftime('%d.%m.%Y') if original_date else '',
+            'empty_route':f'{trip.acceptance_location} → {trip.origin}' if trip.acceptance_location and (not monthly or trip.part_number == 1) else '',
             'loading':loading,'unloading':unloading,'route':route}
         trip.correction_list=[{'label':REPORT_LABELS.get(key,key),'original':original_values.get(key),'current':value} for key,value in trip.report_manual.items()]
         for cell in trip.result_cells:
             cell['manual']=(trip.report_economics.report_overrides or {}).get('manual_v2',{}).get(cell['key'],'') if trip.report_economics else ''
             cell['trip_pk']=trip.pk
+            cell['edit_url']=trip.sheet_cell_url
             cell['revision']=trip.report_revision
-        trip.economics_form=EconomicsForm(instance=trip.report_economics,initial=economics_initial(trip,trip.report_economics,defaults),prefix=f'trip-{trip.pk}')
+        initial = {'revision': trip.report_revision} if monthly else economics_initial(trip,trip.report_economics,defaults)
+        trip.economics_form=EconomicsForm(instance=trip.report_economics,initial=initial,
+                                          prefix=economics_prefix(trip.pk, trip.part_number if monthly else None))
     import re
     def terms(value):
         return re.sub(r'[№#]',' ',str(value).casefold()).split()
@@ -460,6 +520,7 @@ def report_context(driver=None,label=None,period=None,query=''):
     if search_terms:
         historical=[row for row in historical if (str(row.source_number).lstrip('№# ')==number_query.group(1) if number_query else matches(row.source_number,row.display.get('date'),row.display.get('empty_route'),row.display.get('loading'),row.display.get('unloading'),row.display.get('route')))]
         trips=[trip for trip in trips if (str(trip.report_fields['report_number']).lstrip('№# ')==number_query.group(1) or str(trip.pk)==number_query.group(1) if number_query else matches(trip.report_fields['report_number'],trip.pk,trip.report_fields['date'],trip.report_fields['empty_route'],trip.report_fields['loading'],trip.report_fields['unloading'],trip.report_fields['route'],trip.report_tractor_plate))]
+    trips.sort(key=lambda trip: (report_date(trip, 'live') or date.min, trip.pk), reverse=True)
     insights=report_insights(historical,trips)
     return {'driver':driver,'name':driver.full_name if driver else label,'historical':historical,'trips':trips,'history_count':len(historical),'trip_count':len(trips),'history_sums':history_totals(historical),'live_finance':live_financial_totals(trips),'period_totals':period_totals(historical,trips),'insight_groups':[('Архів таблиці',insights['historical']),('Рейси сайту',insights['live'])],'period':period,'query':query}
 
@@ -542,7 +603,7 @@ class EconomicsForm(forms.ModelForm):
 
 @login_required
 @require_POST
-def edit_fuel_rate(request,pk):
+def edit_fuel_rate(request,pk,part=None):
     guard(request)
     field=request.POST.get('field','fuel_rate')
     text_fields=('report_number','date','empty_route','loading','unloading','route')
@@ -553,6 +614,27 @@ def edit_fuel_rate(request,pk):
     if not form.is_valid(): return JsonResponse({'error':'Перевірте введене значення.'},status=400)
     with transaction.atomic():
         trip=get_object_or_404(Trip.objects.select_for_update(),pk=pk,status='completed')
+        if part is not None:
+            row = report_part(trip, part)
+            if form.cleaned_data['revision'] != month_revision(row):
+                return JsonResponse({'error': 'Рядок уже змінено. Оновіть сторінку.'}, status=409)
+            part_key = str(part)
+            by_part = dict(trip.month_split.get('report_cells', {}))
+            manual = dict(by_part.get(part_key, {}))
+            value = form.cleaned_data['value']
+            if value is None:
+                manual.pop(field, None)
+                legacy_key = {'wage': 'wage', 'total': 'expenses'}.get(field)
+                if legacy_key:
+                    trip.month_split.get('amounts', {}).get(part_key, {}).pop(legacy_key, None)
+            else:
+                manual[field] = str(value)
+            by_part[part_key] = manual
+            trip.month_split['report_cells'] = by_part
+            trip.save(update_fields=['month_split'])
+            from .views import event
+            event(request.user, 'Виправлено клітинку частини рейсу', trip, f'{row.part_label} · {field}')
+            return JsonResponse({'revision': month_revision(row)})
         record=TripEconomics.objects.select_for_update().filter(trip=trip).first()
         if form.cleaned_data['revision'] != (record.updated_at.isoformat() if record else ''):
             return JsonResponse({'error':'Рейс уже змінено. Оновіть сторінку.'},status=409)
@@ -591,16 +673,17 @@ def snapshot_completion_rates(trip):
 
 @login_required
 @require_POST
-def preview_economics(request,pk):
+def preview_economics(request,pk,part=None):
     guard(request)
     trip=get_object_or_404(Trip.objects.select_related('vehicle').prefetch_related('expenses'),pk=pk,status='completed')
-    form=EconomicsForm(request.POST, prefix=f'trip-{trip.pk}')
+    form=EconomicsForm(request.POST, prefix=economics_prefix(trip.pk, part))
     if not form.is_valid():
         return JsonResponse({'error':'Перевірте введені числа; попередній розрахунок недоступний.'},status=400)
-    inputs=TripEconomics(trip=trip,**{name:form.cleaned_data[name] for name in EconomicsForm.Meta.fields})
-    saved=TripEconomics.objects.filter(trip=trip).first()
+    inputs=TripEconomics(**{name:form.cleaned_data[name] for name in EconomicsForm.Meta.fields})
+    row = report_part(trip, part) if part is not None else trip
+    saved=month_economics(row) if part is not None else TripEconomics.objects.filter(trip=trip).first()
     if saved: inputs.report_overrides=saved.report_overrides
-    values=finances(trip,inputs)
+    values=finances(row,inputs)
     return JsonResponse({'values':{key:str(floatformat(values[key],2)) if values.get(key) is not None else '—' for key in RESULT_FIELDS}})
 
 class DriverDefaultsForm(forms.ModelForm):
@@ -632,10 +715,34 @@ def edit_defaults(request):
     return render(request,'fleet/driver_defaults_form.html',{'form':form})
 
 @login_required
-def edit_economics(request,pk):
+def edit_economics(request,pk,part=None):
     guard(request)
     with transaction.atomic():
         trip=get_object_or_404(Trip.objects.select_for_update(),pk=pk,status='completed')
+        if part is not None:
+            row = report_part(trip, part)
+            record = month_economics(row)
+            revision = month_revision(row, record)
+            prefix = economics_prefix(trip.pk, part) if request.POST.get('inline') == '1' else None
+            form = EconomicsForm(request.POST or None, instance=record,
+                                 initial={'revision': revision}, prefix=prefix)
+            if request.method == 'POST' and form.is_valid():
+                if form.cleaned_data['revision'] != revision:
+                    form.add_error(None, 'Рядок уже змінено. Оновіть сторінку перед збереженням.')
+                else:
+                    by_part = dict(trip.month_split.get('report_inputs', {}))
+                    values = dict(by_part.get(str(part), {}))
+                    for name in EconomicsForm.Meta.fields:
+                        if form.add_prefix(name) in request.POST:
+                            value = form.cleaned_data[name]
+                            values[name] = str(value) if value is not None else None
+                    by_part[str(part)] = values
+                    trip.month_split['report_inputs'] = by_part
+                    trip.save(update_fields=['month_split'])
+                    from .views import event
+                    event(request.user, 'Оновлено економіку частини рейсу', trip, row.part_label)
+                    return redirect('driver_report_detail', pk=trip.driver_id)
+            return render(request, 'fleet/driver_economics_form.html', {'trip':trip,'form':form})
         existing=TripEconomics.objects.filter(trip=trip).first()
         prior={name:getattr(existing,name,None) for name in EconomicsForm.Meta.fields}
         prefix=f'trip-{trip.pk}' if request.POST.get('inline') == '1' else None

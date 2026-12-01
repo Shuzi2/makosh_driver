@@ -43,7 +43,13 @@ def edit_split(request, pk, part=0):
         if len(rows) != 2 or part not in (1, 2):
             raise Http404
         row = rows[part - 1]
-        form = PartAmountsForm(request.POST or None, initial=row.part_amounts)
+        from .driver_reports import month_economics, month_manual
+        manual = month_manual(row)
+        form = PartAmountsForm(request.POST or None, initial={
+            'price': month_economics(row).price,
+            'wage': manual.get('wage'),
+            'expenses': manual.get('total'),
+        })
         title = f'Суми за {row.part_date:%m.%Y} · рейс №{row.part_label}'
     else:
         row = None
@@ -56,6 +62,11 @@ def edit_split(request, pk, part=0):
             amounts[str(part)] = {key: str(value) if value is not None else None
                                   for key, value in values.items()}
             split['amounts'] = amounts
+            for section, fields in (('report_inputs', ('price',)), ('report_cells', ('wage', 'total'))):
+                if str(part) in split.get(section, {}):
+                    by_part = dict(split[section])
+                    by_part[str(part)] = {key: value for key, value in by_part[str(part)].items() if key not in fields}
+                    split[section] = by_part
         elif not valid_odometer(trip, values['odometer'], trip.distance_km if trip.status == 'completed' else None):
             form.add_error('odometer', 'Показник має бути між початковим і кінцевим одометром рейсу.')
         else:

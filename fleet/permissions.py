@@ -40,6 +40,7 @@ MODERATOR_ROUTES = {
     'waybill_list': ('view_reports', 'view_reports'), 'waybill_detail': ('view_reports', 'view_reports'), 'waybill_edit': ('view_reports', 'edit_trips'),
     'month_boundary': ('view_trips', 'edit_trips'),
     'month_amounts': ('view_reports', 'edit_trips'),
+    'driver_report_fuel_rate': ('view_reports', 'edit_trips'),
     'report_edit': ('view_reports', 'edit_trips'),
 }
 
