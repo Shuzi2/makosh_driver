@@ -52,6 +52,7 @@ DRIVER_ROUTE_PERMISSIONS = {
     'trip_instruction': 'view_trips',
     'driver_delay': 'report_delays', 'driver_expense': 'manage_expenses', 'expense_receipt': 'manage_expenses',
     'driver_documents': 'upload_documents', 'document_download': 'upload_documents',
+    'driver_waybills': 'view_trips', 'driver_waybill_detail': 'view_trips',
     'driver_service': 'view_trips', 'driver_service_create': 'view_trips', 'driver_service_edit': 'view_trips',
     'document_preview': 'upload_documents', 'document_inline': 'upload_documents',
     'document_upload': 'upload_documents',

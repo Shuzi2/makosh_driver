@@ -1,10 +1,40 @@
-{% for handover in incoming_handovers %}
-<section class="driver-route-notice" id="handover-{{ handover.trip.pk }}">
-  <b>Заплановано прийняття авто · рейс №{{ handover.trip.pk }}</b>
-  <p>Ви приймете {{ handover.trip.vehicle.plate }} у водія {{ handover.trip.driver.full_name }}.</p>
-  <p>Поточний етап: <strong>{{ handover.stage }}</strong>{% if handover.progress %} · {{ handover.progress }}{% endif %}</p>
-  {% if handover.location %}<p>Місце пересадки: {{ handover.location }}</p>{% endif %}
-  {% if handover.time %}<p>Орієнтовно {{ handover.time|date:'d.m.Y H:i' }}</p>{% endif %}
-  <p>Кнопка «Прийняти рейс» з’явиться, коли водій передасть авто.</p>
+{% load static %}{% for handover in incoming_handovers %}
+<section class="driver-route-notice handover-card" id="handover-{{ handover.trip.pk }}" aria-labelledby="handover-title-{{ handover.trip.pk }}">
+  <div class="handover-card-header">
+    <span class="handover-card-icon" aria-hidden="true"><img src="{% static 'cargo-icons/truck.svg' %}" alt=""></span>
+    <div>
+      <small>Рейс №{{ handover.trip.pk }} · {{ handover.trip.vehicle.plate }}</small>
+      <h2 id="handover-title-{{ handover.trip.pk }}">Заплановано прийняття авто</h2>
+      <p>Передає {{ handover.trip.driver.full_name }}</p>
+    </div>
+  </div>
+  <div class="handover-card-driver">
+    <div><small>Зараз за кермом · {{ handover.trip.vehicle.plate }}</small><strong>{{ handover.trip.driver.full_name }}</strong></div>
+    {% if handover.trip.driver.phone %}<a href="tel:{{ handover.trip.driver.phone }}" aria-label="Зателефонувати водію {{ handover.trip.driver.full_name }}">☎ <span>Зателефонувати</span></a>{% endif %}
+  </div>
+  <div class="handover-card-meeting">
+    <div><small>Місце пересадки</small><strong>{{ handover.location|default:'Місце ще не вказано' }}</strong></div>
+    <div><small>Орієнтовний час</small><strong>{% if handover.time %}{{ handover.time|date:'d.m.Y · H:i' }}{% else %}Час ще не вказано{% endif %}</strong></div>
+  </div>
+  <p class="handover-card-stage">Поточний етап: <strong>{{ handover.stage }}</strong>{% if handover.progress %} · {{ handover.progress }}{% endif %}</p>
+  <dl class="handover-card-route">
+    <div><dt>Звідки їде</dt><dd>{{ handover.origin }}</dd></div>
+    <div><dt>Кінцева точка</dt><dd>{{ handover.destination }}</dd></div>
+  </dl>
+  {% if handover.next_address and handover.next_address != handover.destination %}
+  <div class="handover-card-next">
+    <small>Точка за поточним етапом · {{ handover.next_operation }}</small>
+    <strong>{{ handover.next_address }}</strong>
+  </div>
+  {% endif %}
+  <div class="handover-card-cargo">
+    <small>Вантаж у кузові зараз</small>
+    {% for cargo in handover.cargo %}
+    <div><strong>{{ cargo.name }}</strong><span>{% if cargo.tons != None %}{{ cargo.tons|floatformat:"-3" }} т{% else %}Вага уточнюється{% endif %}</span></div>
+    {% endfor %}
+    {% if handover.cargo_note %}<p>{{ handover.cargo_note }}</p>{% endif %}
+    {% if not handover.cargo and handover.trip.cargo %}<p>За планом · {{ handover.trip.cargo }}{% if handover.trip.planned_tons %}, {{ handover.trip.planned_tons|floatformat:"-3" }} т{% endif %}</p>{% endif %}
+  </div>
+  <p class="handover-card-footer">Кнопка «Прийняти рейс» з’явиться після передачі авто.</p>
 </section>
 {% endfor %}

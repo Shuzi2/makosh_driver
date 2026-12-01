@@ -14,6 +14,24 @@ class WaybillTests(TestCase):
         self.vehicle=Vehicle.objects.create(plate='WAY1234',trailer_plate='WAY5678',kind='tent',default_driver=self.driver)
         self.trip=Trip.objects.create(vehicle=self.vehicle,driver=self.driver,created_by=self.admin,origin='Київ',destination='Вінниця',cargo='Добрива',planned_tons=Decimal('20'),status='completed',completed_at=timezone.now(),planned_date=timezone.localdate(),acceptance_location='м. Житомир',distance_km=300,fuel_used_l=Decimal('100'))
 
+    def test_driver_waybills_are_read_only_and_owned(self):
+        other=User.objects.create_user('+380501111199',role='driver',full_name='Інший',must_change_password=False)
+        self.client.force_login(self.driver)
+        self.assertContains(self.client.get(reverse('driver_documents')),'Шляхові')
+        page=self.client.get(reverse('driver_waybills'))
+        self.assertContains(page,f'Шляховий №{self.trip.pk}')
+        url=reverse('driver_waybill_detail',args=[self.trip.pk])
+        detail=self.client.get(url)
+        self.assertContains(detail,self.driver.full_name)
+        self.assertNotContains(detail,'Редагувати')
+        self.assertEqual(self.client.post(url).status_code,405)
+        self.client.force_login(other)
+        self.assertNotContains(self.client.get(reverse('driver_waybills')),f'Шляховий №{self.trip.pk}')
+        self.assertEqual(self.client.get(url).status_code,404)
+        self.client.force_login(self.driver)
+        self.trip.status='road';self.trip.completed_at=None;self.trip.save()
+        self.assertEqual(self.client.get(url).status_code,404)
+
     def test_month_boundary_creates_two_accounting_rows_without_duplicating_trip(self):
         from datetime import datetime
         from io import BytesIO

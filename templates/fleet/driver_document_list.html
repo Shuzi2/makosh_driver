@@ -1,10 +1,11 @@
 {% extends 'base.html' %}{% load static %}
-{% block extra_css %}<link rel="stylesheet" href="{% static 'routes.css' %}"><link rel="stylesheet" href="{% static 'driver_compact.css' %}"><link rel="stylesheet" href="{% static 'driver_documents.css' %}?v=2">{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'routes.css' %}"><link rel="stylesheet" href="{% static 'driver_compact.css' %}"><link rel="stylesheet" href="{% static 'driver_documents.css' %}?v=3">{% endblock %}
 {% block content %}
 <div data-driver-dashboard data-cancellations-only="1" data-updates-url="{% url 'driver_updates' %}" data-version="{{ driver_update_version }}"></div>
 {% include 'fleet/driver_cancel_warning.html' %}
 <div class="driver-page-heading"><h1 class="driver-page-title">Документи</h1></div>
 <p class="driver-connection" data-driver-connection role="status">Перевіряємо зв’язок…</p><p class="driver-live-note" data-driver-live-note role="status" hidden></p>
+{% include 'fleet/driver_document_tabs.html' with active_tab="ttn" %}
 <section class="docs-list-section" aria-label="Документи за рейсами">
   <div class="docs-list-intro"><h2>Оберіть рейс</h2><p>Відкрийте рейс, щоб переглянути завантажені документи або додати нові.</p></div>
   {% if document_trips %}

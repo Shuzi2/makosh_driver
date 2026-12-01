@@ -22,13 +22,44 @@ def incoming_handover_trips(user):
     return Trip.objects.filter(status__in=[*Trip.ACTIVE, 'queued'], planned_substitution__driver=user.pk).exclude(driver=user)
 
 
+def handover_cargo(trip, stops):
+    from collections import defaultdict
+    from decimal import Decimal
+
+    completed = [stop for stop in stops if stop.state == 'completed']
+    if not completed:
+        if not trip.route_enabled and trip.status in ('road', 'unloading'):
+            return [{'name': trip.cargo, 'tons': None}], 'Фактичну вагу ще не внесено.'
+        return [], 'Завантаження ще не підтверджено.'
+
+    balances = defaultdict(Decimal)
+    names = {}
+    unknown = set()
+    for stop in completed:
+        name = stop.cargo.strip()
+        key = name.casefold()
+        names.setdefault(key, name)
+        if stop.actual_tons is None:
+            unknown.add(key)
+        else:
+            balances[key] += stop.actual_tons if stop.kind == 'load' else -stop.actual_tons
+    remaining = [
+        {'name': name, 'tons': None if key in unknown or balances[key] < 0 else balances[key]}
+        for key, name in names.items() if key in unknown or balances[key] != 0
+    ]
+    return remaining, 'Вантажу за даними рейсу немає.' if not remaining else ''
+
+
 def incoming_handover_cards(user):
     from .routes import fleet_route_context
 
     trips = incoming_handover_trips(user).select_related('driver', 'vehicle').prefetch_related('stops')
     cards = []
     for trip in trips.order_by('planned_date', 'pk'):
+        stops = [stop for stop in trip.stops.all() if stop.state != 'cancelled'] if trip.route_enabled else []
         route = fleet_route_context(trip) if trip.is_active else {}
+        current = route.get('current') or next((stop for stop in stops if stop.state != 'completed'), None)
+        cargo, cargo_note = handover_cargo(trip, stops)
         if trip.status == 'queued':
             stage = 'Рейс у черзі'
         elif trip.status == 'planned':
@@ -41,6 +72,16 @@ def incoming_handover_cards(user):
             'time': parse_datetime(trip.planned_substitution['effective_at'] or ''),
             'stage': stage,
             'progress': route.get('progress', ''),
+            'origin': stops[0].full_address if stops else trip.origin,
+            'destination': stops[-1].full_address if stops else trip.destination,
+            'next_address': current.full_address if current else (
+                (trip.destination if trip.status in ('road', 'unloading') else trip.origin) if not stops else ''
+            ),
+            'next_operation': current.get_kind_display() if current else (
+                'Розвантаження' if trip.status in ('road', 'unloading') else 'Завантаження'
+            ),
+            'cargo': cargo,
+            'cargo_note': cargo_note,
         })
     return cards
 
@@ -230,6 +271,65 @@ def driver_home(request, selected_trip=None):
 def driver_documents(request):
     if request.user.role != 'driver': raise PermissionDenied
     return documents_screen(request)
+
+
+@login_required
+@require_GET
+def driver_waybills(request):
+    if request.user.role != 'driver':
+        raise PermissionDenied
+    from django.core.paginator import Paginator
+    from .month_split import DriverPart, MonthPart, accounting_rows, with_accounting_transfers
+
+    trips = Trip.objects.filter(
+        Q(status='completed', driver=request.user) |
+        Q(status__in=[*Trip.ACTIVE, 'completed'], transfers__kind='substitution',
+          transfers__odometer_km__isnull=False, transfers__previous_driver=request.user)
+    ).distinct().select_related('driver', 'vehicle').prefetch_related('stops')
+    rows = []
+    for trip in with_accounting_transfers(trips):
+        for row in accounting_rows(trip):
+            if isinstance(row, DriverPart):
+                if row.driver_id != request.user.pk or not row.closed_at:
+                    continue
+                day = timezone.localdate(row.closed_at)
+            else:
+                if trip.status != 'completed' or trip.driver_id != request.user.pk:
+                    continue
+                day = row.part_date if isinstance(row, MonthPart) else timezone.localdate(trip.completed_at)
+            rows.append({'trip':trip,'part':row.part_number if isinstance(row, MonthPart) else None,
+                         'number':row.part_label if isinstance(row, MonthPart) else trip.pk,
+                         'date':day,'origin':row.start_location if isinstance(row, DriverPart) else trip.origin,
+                         'destination':row.end_location if isinstance(row, DriverPart) else trip.destination})
+    rows.sort(key=lambda item: (item['date'], item['trip'].pk), reverse=True)
+    return render(request, 'fleet/driver_waybill_list.html', {
+        'page_obj':Paginator(rows, 20).get_page(request.GET.get('page')),
+        'driver_update_version':driver_update_version(request.user),
+    })
+
+
+@login_required
+@require_GET
+def driver_waybill_detail(request, pk):
+    if request.user.role != 'driver':
+        raise PermissionDenied
+    from .month_split import DriverPart, MonthPart
+    from .waybills import select_waybill, waybill_data
+
+    trip = get_object_or_404(Trip.objects.select_related('vehicle', 'driver'), pk=pk,
+                             status__in=[*Trip.ACTIVE, 'completed'])
+    part = request.GET.get('part')
+    row = select_waybill(trip, part)
+    if isinstance(row, DriverPart):
+        allowed = row.driver_id == request.user.pk and row.closed_at is not None
+    else:
+        allowed = trip.status == 'completed' and trip.driver_id == request.user.pk
+    if not allowed:
+        from django.http import Http404
+        raise Http404
+    return render(request, 'fleet/waybill_detail.html', {
+        **waybill_data(row), 'driver_readonly':True,
+    })
 
 
 def document_trip_overview(trip):

@@ -31,6 +31,38 @@ class FleetTests(TestCase):
         self.override=override_settings(MEDIA_ROOT=self.media.name); self.override.enable()
         self.addCleanup(self.override.disable);self.addCleanup(self.media.cleanup)
     def login_as(self,user): self.client.force_login(user)
+    def test_incoming_handover_shows_route_and_remaining_cargo(self):
+        from fleet.models import TripStop
+
+        self.trip.route_enabled=True
+        self.trip.status='road'
+        self.trip.accepted_at=timezone.now()
+        self.trip.accepted_by=self.driver
+        self.trip.planned_substitution={'driver':self.spare.pk,'location':'Стоянка у Вінниці','effective_at':'','note':''}
+        self.trip.save()
+        points=[
+            ('load','Калинівка','completed',Decimal('24.250')),
+            ('unload','Умань','completed',Decimal('10')),
+            ('unload','Одеса, Склад №2','pending',None),
+        ]
+        for position,(kind,address,state,weight) in enumerate(points,1):
+            TripStop.objects.create(trip=self.trip,position=position,kind=kind,address=address,state=state,
+                                    cargo='Кукурудза',planned_tons=24,actual_tons=weight)
+        self.login_as(self.spare)
+        response=self.client.get(reverse('driver_trips'))
+        handover,=response.context['incoming_handovers']
+        self.assertEqual(handover['origin'],'Калинівка')
+        self.assertEqual(handover['destination'],'Одеса, Склад №2')
+        self.assertEqual(handover['next_address'],'Одеса, Склад №2')
+        self.assertEqual(handover['cargo'],[{'name':'Кукурудза','tons':Decimal('14.250')}])
+        for text in ('Стоянка у Вінниці','Час ще не вказано','Їде на розвантаження','Вантаж у кузові зараз'):
+            self.assertContains(response,text)
+        self.assertContains(response, self.vehicle.plate)
+        self.assertContains(response, self.driver.full_name)
+        self.assertContains(response, f'href="tel:{self.driver.phone}"')
+        self.login_as(self.other)
+        self.assertNotContains(self.client.get(reverse('driver_trips')),'Стоянка у Вінниці')
+
     def test_dashboard_shows_planned_handover_for_current_and_queued_trips(self):
         self.trip.planned_substitution={'driver':self.spare.pk,'location':'Вінниця, стоянка'}
         self.trip.save(update_fields=['planned_substitution'])
@@ -599,6 +631,16 @@ class FleetTests(TestCase):
         self.trip.refresh_from_db()
         self.assertEqual(self.trip.transfers.get().odometer_km,150240)
         self.assertEqual(self.trip.driver,self.spare)
+        self.login_as(self.driver)
+        old_list=self.client.get(reverse('driver_waybills'))
+        self.assertContains(old_list,f'Шляховий №{self.trip.pk}/В1')
+        self.assertNotContains(old_list,f'Шляховий №{self.trip.pk}/В2')
+        old_link=reverse('driver_waybill_detail',args=[self.trip.pk])
+        self.assertEqual(self.client.get(old_link,{'part':'1000'}).status_code,200)
+        self.login_as(self.spare)
+        self.assertNotContains(self.client.get(reverse('driver_waybills')),f'Шляховий №{self.trip.pk}/В2')
+        self.assertEqual(self.client.get(old_link,{'part':'1000'}).status_code,404)
+        self.login_as(self.driver)
         self.assertEqual(self.client.post(reverse('trip_status',args=[self.trip.pk]),{'status':'unloading'}).status_code,404)
         self.assertEqual(self.trip.status,'road')
         self.assertFalse(self.trip.planned_substitution)
@@ -648,6 +690,9 @@ class FleetTests(TestCase):
         self.assertEqual(row.part_fuel_litres,Decimal('78'))
         self.assertEqual(report.context['trip_count'],1)
         self.assertEqual(report.context['period_totals']['live']['wage']['value'],Decimal('620'))
+        self.login_as(self.spare)
+        self.assertContains(self.client.get(reverse('driver_waybills')),f'Шляховий №{self.trip.pk}/В2')
+        self.login_as(self.logistic)
         waybills=self.client.get(reverse('waybill_list'),{'driver':self.spare.full_name})
         second,=[item for item in waybills.context['trips'] if item.pk==self.trip.pk]
         self.assertEqual(second.driver_id,self.spare.pk)

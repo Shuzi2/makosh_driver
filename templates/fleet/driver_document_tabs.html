@@ -1,0 +1,4 @@
+<nav class="driver-document-tabs" aria-label="Розділи документів">
+  <a href="{% url 'driver_documents' %}" {% if active_tab == 'ttn' %}aria-current="page"{% endif %}><span class="document-tab-icon" aria-hidden="true">▤</span><span><strong>ТТН</strong><small>Документи рейсів</small></span></a>
+  <a href="{% url 'driver_waybills' %}" {% if active_tab == 'waybills' %}aria-current="page"{% endif %}><span class="document-tab-icon" aria-hidden="true">▧</span><span><strong>Шляхові</strong><small>Мої шляхові листи</small></span></a>
+</nav>

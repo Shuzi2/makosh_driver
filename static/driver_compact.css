@@ -7,3 +7,29 @@
 .driver-contact-numbers{display:grid;gap:6px;flex:1;min-width:0}.driver-stop-tools.has-extra-phone>.driver-compact-ttn{align-self:flex-start}
 .driver-assignment-notice,.driver-vehicle-wait{margin:10px 0;padding:14px 16px;border-radius:14px;border:1px solid #f2d4c3;background:#fff5ee;color:#51352a}.driver-assignment-notice strong,.driver-vehicle-wait strong{font-size:15px}.driver-assignment-notice p,.driver-vehicle-wait p{font-size:13px;line-height:1.5;margin:6px 0}.driver-assignment-notice a{display:block;color:#b73908;font-weight:700;padding:7px 0}.driver-vehicle-wait{background:#f5f7f2;border-color:#dce6d4;color:#40553d}
 .driver-loading-weight{margin:0 0 14px}.driver-loading-weight label{display:block;margin:0 0 7px;font-size:14px;font-weight:600;color:#263a32}.driver-loading-weight input{width:100%;min-height:52px;font-size:20px}.driver-loading-weight small{display:block;margin-top:6px;font-size:11px;line-height:1.5;color:#647568}
+
+
+/* Incoming driver handover card */
+.driver-route-notice.handover-card{padding:15px;display:grid;gap:12px}
+.handover-card-header{display:flex;align-items:flex-start;gap:10px}
+.handover-card-driver{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid #a58c5e45;border-radius:10px;background:#ffffff70}
+.handover-card-driver>div{min-width:0}.handover-card-driver small,.handover-card-driver strong{display:block;overflow-wrap:anywhere}.handover-card-driver small{font-size:11px;line-height:1.4}.handover-card-driver strong{font-size:13px;line-height:1.4;margin-top:3px}.handover-card-driver a{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:42px;padding:7px 9px;border:1px solid #dcb88c;border-radius:9px;background:#fffaf3;color:#9b460f;font-size:12px;font-weight:700;text-decoration:none}.handover-card-driver a:focus-visible{outline:3px solid #ff995f;outline-offset:2px}
+@media(max-width:350px){.handover-card-driver{flex-wrap:wrap}.handover-card-driver a{width:100%}}
+:where(html[data-driver-theme="dark"]) .handover-card-driver{background:#ffffff0c}:where(html[data-driver-theme="dark"]) .handover-card-driver a{background:#49372c;color:#ffe0ca;border-color:#805e42}
+.handover-card-icon{flex:0 0 34px;height:34px;display:grid;place-items:center;border-radius:9px;background:#ffffff68}
+.handover-card-icon img{width:19px;height:19px}
+.handover-card-header small,.handover-card-meeting small,.handover-card-next small,.handover-card-cargo small,.handover-card-route dt{display:block;font-size:11px;line-height:1.4;opacity:.88}
+.handover-card-header h2{font-size:16px;line-height:1.3;margin:1px 0}
+.handover-card p{margin:0}
+.handover-card-header p,.handover-card p.handover-card-footer{font-size:12px;line-height:1.45}
+.handover-card-meeting{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.handover-card-meeting>div,.handover-card-next,.handover-card-cargo{min-width:0;padding:8px 10px;border:1px solid #a58c5e45;border-radius:8px;background:#ffffff35;overflow-wrap:anywhere}
+.handover-card-meeting strong,.handover-card-next strong{display:block;margin-top:3px;font-size:13px;line-height:1.35}
+.handover-card-route{display:grid;gap:7px;padding:0 0 0 11px;margin:0;border-left:2px solid #ac864d80}
+.handover-card-route dd{margin:1px 0 0;font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.handover-card-cargo>div{display:flex;justify-content:space-between;gap:8px;font-size:13px;margin-top:4px}
+.handover-card-cargo span{text-align:right}
+.handover-card-footer{padding-top:8px;border-top:1px solid #a58c5e45}
+:where(html[data-driver-theme="dark"]) .handover-card-meeting>div,
+:where(html[data-driver-theme="dark"]) .handover-card-next,
+:where(html[data-driver-theme="dark"]) .handover-card-cargo{background:#ffffff0c}

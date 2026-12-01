@@ -1,0 +1,25 @@
+{% extends 'base.html' %}{% load static %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'routes.css' %}"><link rel="stylesheet" href="{% static 'driver_compact.css' %}"><link rel="stylesheet" href="{% static 'driver_documents.css' %}?v=4">{% endblock %}
+{% block content %}
+<div data-driver-dashboard data-cancellations-only="1" data-updates-url="{% url 'driver_updates' %}" data-version="{{ driver_update_version }}"></div>
+<div class="driver-page-heading"><h1 class="driver-page-title">Документи</h1></div>
+<p class="driver-connection" data-driver-connection role="status">Перевіряємо зв’язок…</p><p class="driver-live-note" data-driver-live-note role="status" hidden></p>
+{% include 'fleet/driver_document_tabs.html' with active_tab="waybills" %}
+<section class="docs-list-section">
+  <div class="docs-list-intro"><h2>Мої шляхові листи</h2><p>Шляхові сформовані за завершеними ділянками рейсів.</p></div>
+  <div class="docs-archive-list">
+    {% for item in page_obj %}
+    <a class="driver-waybill-card" href="{% url 'driver_waybill_detail' item.trip.pk %}{% if item.part %}?part={{ item.part }}{% endif %}">
+      <div class="waybill-card-top"><span class="waybill-card-icon" aria-hidden="true">▤</span><span class="waybill-card-title"><small>Документ рейсу</small><strong>Шляховий №{{ item.number }}</strong></span><time>{{ item.date|date:'d.m.Y' }}</time></div>
+      <div class="waybill-card-route"><div><small>Звідки</small><strong>{{ item.origin|default:'Не вказано' }}</strong></div><div><small>Куди</small><strong>{{ item.destination|default:'Не вказано' }}</strong></div></div>
+      <div class="waybill-card-bottom"><span>Для перегляду</span><strong>Відкрити <span aria-hidden="true">→</span></strong></div>
+    </a>
+    {% empty %}<p class="docs-list-empty">Тут з’являться ваші шляхові після завершення рейсу.</p>{% endfor %}
+  </div>
+  {% if page_obj.has_other_pages %}<nav class="docs-list-pagination" aria-label="Сторінки шляхових">
+    {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}">← Новіші</a>{% endif %}
+    <span>Сторінка {{ page_obj.number }} з {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}">Старіші →</a>{% endif %}
+  </nav>{% endif %}
+</section>
+{% endblock %}
