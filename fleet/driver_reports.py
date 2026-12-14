@@ -50,10 +50,11 @@ def in_report_period(row,kind,period):
     start,end=period.cleaned_data.get('start'),period.cleaned_data.get('end')
     return (not start and not end) or (value is not None and (not start or value>=start) and (not end or value<=end))
 
-def finances(trip,inputs):
+def finances(trip,inputs,include_expenses=True):
     monthly = isinstance(trip, MonthPart)
-    if monthly:
-        inputs = inputs or month_economics(trip)
+    if monthly or not include_expenses:
+        if monthly:
+            inputs = inputs or month_economics(trip)
         other_uah, foreign = Decimal('0'), 0
     else:
         from .expense_totals import summarize

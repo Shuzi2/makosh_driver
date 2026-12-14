@@ -37,7 +37,7 @@ def missing_regular_fields(trip, defaults):
     missing = [label for field, label in REPORT_FIELDS if getattr(inputs, field) is None]
     if report_kilometers(trip, inputs) is None:
         missing.append('Пробіг')
-    if finances(trip, inputs)['report_fuel_litres'] is None:
+    if finances(trip, inputs, include_expenses=False)['report_fuel_litres'] is None:
         missing.append('Витрачене пальне')
     return missing
 
@@ -68,7 +68,7 @@ def report_condition(queryset, regular):
         regular | route_months_differ() | Q(status='completed', has_accounting_transfer=True),
     ).select_related(
         'vehicle', 'economics',
-    ).prefetch_related('stops', 'expenses')
+    ).prefetch_related('stops')
     defaults = DriverEconomicsDefaults.objects.filter(pk=1).first() or DriverEconomicsDefaults()
     checked_ids, missing_ids = [], []
     for trip in with_accounting_transfers(candidates):
@@ -89,7 +89,7 @@ def issue_snapshot(queryset=None):
     queryset = queryset if queryset is not None else Trip.objects.all()
     # The snapshot already checks every candidate against the actual report rows.
     rules = reduce(or_, conditions().values()) | route_months_differ() | Q(status='completed', has_accounting_transfer=True)
-    base = with_route_months(annotated(queryset)).filter(rules).select_related('vehicle','driver','economics').prefetch_related('stops','expenses',Prefetch('documents',queryset=Document.objects.only('trip_id','stop_id','kind','ttn_number'),to_attr='attention_documents')).annotate(
+    base = with_route_months(annotated(queryset)).filter(rules).select_related('vehicle','driver','economics').prefetch_related('stops',Prefetch('documents',queryset=Document.objects.only('trip_id','stop_id','kind','ttn_number'),to_attr='attention_documents')).annotate(
         latest_transfer=Subquery(TripTransfer.objects.filter(trip_id=OuterRef('pk')).order_by('-pk').values('pk')[:1]),
     )
     skips = {(s.trip_id,s.category,s.episode):s for s in AttentionSkip.objects.select_related('skipped_by')}
