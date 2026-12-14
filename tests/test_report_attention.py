@@ -38,6 +38,28 @@ class ReportAttentionTests(TestCase):
         TripEconomics.objects.create(trip=self.trip, price=0)
         self.assertIn('Ціна пального',self.report_issues()[0]['missing_report'])
 
+    def test_manual_report_distance_and_fuel_resolve_attention(self):
+        self.trip.distance_km = None
+        self.trip.fuel_used_l = None
+        self.trip.save(update_fields=['distance_km', 'fuel_used_l'])
+        values = {name: 0 for name, _ in REPORT_FIELDS}
+        economics = TripEconomics.objects.create(trip=self.trip, **values)
+        queryset = Trip.objects.filter(pk=self.trip.pk)
+        self.assertEqual(self.report_issues()[0]['missing_report'], ['Пробіг', 'Витрачене пальне'])
+        economics.report_overrides = {'manual_v2': {'kilometers': '1225', 'fuel_rate': '31.85'}}
+        economics.save(update_fields=['report_overrides'])
+        self.assertFalse(self.report_issues())
+        self.assertFalse(filter_attention(queryset, 'report').exists())
+        self.assertNotIn('report', [group['key'] for group in dashboard_attention(queryset)['attention_groups']])
+        economics.report_overrides = {'manual_v2': {'kilometers': '0', 'fuel_rate': '0'}}
+        economics.save(update_fields=['report_overrides'])
+        self.assertFalse(self.report_issues())
+        self.assertFalse(filter_attention(queryset, 'report').exists())
+        economics.report_overrides = {'manual_v2': {'kilometers': '1225'}}
+        economics.save(update_fields=['report_overrides'])
+        self.assertEqual(self.report_issues()[0]['missing_report'], ['Витрачене пальне'])
+        self.assertTrue(filter_attention(queryset, 'report').exists())
+
     def test_split_report_checks_both_parts_and_accepts_zero_values(self):
         self.trip.route_enabled = True
         self.trip.acceptance_odometer_km = 1000

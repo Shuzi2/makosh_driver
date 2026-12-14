@@ -25,6 +25,23 @@ def missing_split_fields(rows, defaults):
     return missing
 
 
+def missing_regular_fields(trip, defaults):
+    from .driver_reports import economics_initial, finances, report_kilometers
+
+    try:
+        inputs = trip.economics
+    except TripEconomics.DoesNotExist:
+        values = economics_initial(trip, None, defaults)
+        values.pop('revision', None)
+        inputs = TripEconomics(**values)
+    missing = [label for field, label in REPORT_FIELDS if getattr(inputs, field) is None]
+    if report_kilometers(trip, inputs) is None:
+        missing.append('Пробіг')
+    if finances(trip, inputs)['report_fuel_litres'] is None:
+        missing.append('Витрачене пальне')
+    return missing
+
+
 def with_route_months(queryset):
     stops = TripStop.objects.filter(trip_id=OuterRef('pk')).exclude(state='cancelled')
     first_load = stops.filter(kind='load').order_by('position', 'pk')
@@ -47,20 +64,20 @@ def route_months_differ():
 def report_condition(queryset, regular):
     from .month_split import with_accounting_transfers
 
-    candidates = with_route_months(queryset).filter(
-        route_months_differ() | Q(status='completed', has_accounting_transfer=True),
+    candidates = with_route_months(annotated(queryset)).filter(
+        regular | route_months_differ() | Q(status='completed', has_accounting_transfer=True),
     ).select_related(
         'vehicle', 'economics',
-    ).prefetch_related('stops')
+    ).prefetch_related('stops', 'expenses')
     defaults = DriverEconomicsDefaults.objects.filter(pk=1).first() or DriverEconomicsDefaults()
-    split_ids, missing_ids = [], []
+    checked_ids, missing_ids = [], []
     for trip in with_accounting_transfers(candidates):
         rows = accounting_rows(trip)
-        if len(rows) > 1:
-            split_ids.append(trip.pk)
-            if missing_split_fields(rows, defaults):
-                missing_ids.append(trip.pk)
-    return (regular & ~Q(pk__in=split_ids)) | Q(pk__in=missing_ids)
+        checked_ids.append(trip.pk)
+        missing = missing_split_fields(rows, defaults) if len(rows) > 1 else missing_regular_fields(trip, defaults)
+        if missing:
+            missing_ids.append(trip.pk)
+    return (regular & ~Q(pk__in=checked_ids)) | Q(pk__in=missing_ids)
 
 
 def issue_snapshot(queryset=None):
@@ -72,7 +89,7 @@ def issue_snapshot(queryset=None):
     queryset = queryset if queryset is not None else Trip.objects.all()
     # The snapshot already checks every candidate against the actual report rows.
     rules = reduce(or_, conditions().values()) | route_months_differ() | Q(status='completed', has_accounting_transfer=True)
-    base = with_route_months(annotated(queryset)).filter(rules).select_related('vehicle','driver','economics').prefetch_related('stops',Prefetch('documents',queryset=Document.objects.only('trip_id','stop_id','kind','ttn_number'),to_attr='attention_documents')).annotate(
+    base = with_route_months(annotated(queryset)).filter(rules).select_related('vehicle','driver','economics').prefetch_related('stops','expenses',Prefetch('documents',queryset=Document.objects.only('trip_id','stop_id','kind','ttn_number'),to_attr='attention_documents')).annotate(
         latest_transfer=Subquery(TripTransfer.objects.filter(trip_id=OuterRef('pk')).order_by('-pk').values('pk')[:1]),
     )
     skips = {(s.trip_id,s.category,s.episode):s for s in AttentionSkip.objects.select_related('skipped_by')}
@@ -91,16 +108,11 @@ def issue_snapshot(queryset=None):
         if trip.status=='planned' and not trip.is_accepted: keys.append('acceptance')
         missing_report=[]
         if trip.status=='completed':
-            from .driver_reports import economics_initial
             rows = accounting_rows(trip, include_transfers=trip.has_accounting_transfer)
             if len(rows) > 1:
                 missing_report = missing_split_fields(rows, defaults)
             else:
-                try: values={field:getattr(trip.economics,field) for field,_ in REPORT_FIELDS}
-                except TripEconomics.DoesNotExist: values=economics_initial(trip,None,defaults)
-                missing_report=[label for field,label in REPORT_FIELDS if values.get(field) is None]
-                if trip.distance_km is None: missing_report.append('Пробіг')
-                if trip.fuel_used_l is None: missing_report.append('Витрачене пальне')
+                missing_report = missing_regular_fields(trip, defaults)
             if missing_report: keys.append('report')
         if trip.status=='completed' and not trip.route_enabled:
             if not trip.attention_signed: keys.append('documents')
